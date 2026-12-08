@@ -1,0 +1,72 @@
+{
+  "name": "jiuye-album",
+  "version": "1.7.1",
+  "description": "九爷相册管理 - 索引库架构：清单只从 catalog.json 读，扫描分段可取消，启动零磁盘遍历",
+  "main": "main.js",
+  "author": "九爷",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "build": {
+    "appId": "com.jiuye.album",
+    "productName": "九爷相册管理",
+    "copyright": "九爷出品",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "index.html",
+      "main.js",
+      "preload.js",
+      "renderer.js",
+      "styles.css",
+      "catalog.js",
+      "scanner.js",
+      "simscan.js",
+      "simcore.js",
+      "simworker.html",
+      "simworker.js",
+      "simworker-preload.js",
+      "imgmeta.js",
+      "package.json"
+    ],
+    "asar": true,
+    "electronVersion": "28.3.3",
+    "compression": "normal",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "九爷相册管理-${version}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "九爷相册管理",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052",
+      "unicode": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "afterPack": "scripts/afterPack.js"
+  },
+  "devDependencies": {
+    "electron-builder": "^24.13.3"
+  }
+}

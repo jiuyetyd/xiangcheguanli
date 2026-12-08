@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>九爷相册管理</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="scanbar" id="scanBar"><i></i></div>
+<div class="scanpill" id="scanPill"><span class="sp-dot"></span><span id="scanText">处理中…</span><button id="scanCancel">取消</button></div>
+<div class="app">
+  <!-- 侧边栏 -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo jiu-logo">九</div>
+      <div><h1>九爷相册管理</h1><p>本地照片 · 极速管理</p></div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <div class="nav-group-label">浏览</div>
+      <div class="nav-item on" data-page="all">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        全部照片 <span class="badge" id="cntAll">0</span>
+      </div>
+      <div class="nav-item" data-page="favorite">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5 1.1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
+        我的收藏 <span class="badge" id="cntFav">0</span>
+      </div>
+      <div class="nav-item" data-page="people">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5.2a3.2 3.2 0 0 1 0 6"/><path d="M18 14.4c1.8.9 3 2.8 3 5.1"/></svg>
+        人物相册
+      </div>
+      <div class="nav-item" data-page="tags">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20.6 13.6L12.4 21a2 2 0 0 1-2.8 0L3 14.4V4a1 1 0 0 1 1-1h10.4l6.2 6.2a2 2 0 0 1 0 4.4z"/><circle cx="7.5" cy="7.5" r="1.3"/></svg>
+        标签管理
+      </div>
+      <div class="nav-group-label">整理</div>
+      <div class="nav-item" data-page="albums">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        自定义相册
+      </div>
+      <div class="nav-item" data-page="dedup">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="12" height="12" rx="2"/><path d="M9 21h9a3 3 0 0 0 3-3V9"/></svg>
+        智能去重 <span class="badge" id="cntDup">0</span>
+      </div>
+      <div class="nav-item" data-page="trash">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg>
+        回收站 <span class="badge" id="cntTrash">0</span>
+      </div>
+      <div class="nav-group-label">工具</div>
+      <div class="nav-item" data-page="stats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        统计分析
+      </div>
+      <div class="nav-item" data-page="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6V21h-4v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H3v-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6V3h4v.1a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1H21v4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        设置
+      </div>
+    </nav>
+
+    <div class="side-foot">
+      <button class="folder-btn" id="btnFolder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        选择照片文件夹
+      </button>
+      <div class="folder-path" id="folderPath">尚未选择文件夹</div>
+      <div class="brand-sign" id="brandSign" title="关于九爷相册管理">
+        <div class="sign-mark">九</div>
+        <div class="sign-text">
+          <div class="sign-title">九爷出品 · 必属精品</div>
+          <div class="sign-sub">点击查看题词</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 主区 -->
+  <main class="main">
+    <div class="topbar">
+      <div><h2 id="pageTitle">全部照片</h2><div class="sub" id="pageSub">0 张照片</div></div>
+      <div class="top-spacer"></div>
+      <button class="icon-btn" id="btnSync" title="增量同步（只读新增或改动的照片）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+      </button>
+      <div class="search" id="searchBox">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
+        <input type="text" id="searchInput" placeholder="搜索照片名称...">
+      </div>
+      <div class="sort-box" id="sortBox">
+        <select id="sortSelect" title="排序方式">
+          <option value="date-desc">最新优先</option>
+          <option value="date-asc">最早优先</option>
+          <option value="name-asc">名称 A→Z</option>
+          <option value="name-desc">名称 Z→A</option>
+          <option value="size-desc">最大优先</option>
+          <option value="size-asc">最小优先</option>
+        </select>
+      </div>
+      <div class="mode-switch" id="modeSwitch">
+        <button data-mode="timeline" class="on" title="时间轴">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg>时间轴
+        </button>
+        <button data-mode="masonry" title="瀑布流">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="10" rx="1"/><rect x="13" y="3" width="8" height="6" rx="1"/><rect x="3" y="15" width="8" height="6" rx="1"/><rect x="13" y="11" width="8" height="10" rx="1"/></svg>瀑布流
+        </button>
+        <button data-mode="big" title="大图">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-6-6-9 9"/></svg>大图
+        </button>
+      </div>
+    </div>
+
+    <div class="content" id="content"></div>
+  </main>
+</div>
+
+<!-- 大图预览 -->
+<div class="viewer" id="viewer">
+  <div class="vbar">
+    <div class="vt"><h4 id="vTitle"></h4><p id="vMeta"></p></div>
+    <button class="vbtn" id="vInfo" title="图片详情">ⓘ</button>
+    <button class="vbtn" id="vEdit" title="编辑美化">✎</button>
+    <button class="vbtn" id="vFav" title="收藏">♡</button>
+    <button class="vbtn" id="vClose" title="关闭">✕</button>
+  </div>
+  <button class="vnav prev" id="vPrev">‹</button>
+  <img id="vImg" src="">
+  <button class="vnav next" id="vNext">›</button>
+  <div class="vtools">
+    <button id="vPlay">▶ 幻灯片</button>
+    <button id="vOpen">用系统程序打开</button>
+    <button id="vReveal">在文件夹中显示</button>
+    <button id="vTrash">移入回收站</button>
+  </div>
+</div>
+
+<!-- 图片编辑器 -->
+<div class="editor" id="editor">
+  <div class="editor-head">
+    <div class="eh-title"><span class="jiu-logo-mini">九</span><b>图片编辑 · 美化</b><span class="eh-sub" id="edName"></span></div>
+    <div class="eh-acts">
+      <button id="edReset">重置</button>
+      <button id="edSave" class="primary">保存新图</button>
+      <button id="edClose">关闭</button>
+    </div>
+  </div>
+  <div class="editor-body">
+    <div class="ed-stage"><canvas id="edCanvas"></canvas></div>
+    <div class="ed-panel">
+      <div class="ed-sec">
+        <div class="ed-sec-t">变换</div>
+        <div class="ed-btn-grid">
+          <button data-ed="rotL">↶ 左转</button>
+          <button data-ed="rotR">↷ 右转</button>
+          <button data-ed="flipH">⇋ 翻转</button>
+          <button data-ed="flipV">⇅ 翻转</button>
+        </div>
+      </div>
+      <div class="ed-sec">
+        <div class="ed-sec-t">调整 <span class="ed-reset" data-reset="adjust">还原</span></div>
+        <label class="ed-range">亮度 <span id="vBright">100</span><input type="range" id="rBright" min="30" max="200" value="100"></label>
+        <label class="ed-range">对比度 <span id="vContrast">100</span><input type="range" id="rContrast" min="30" max="220" value="100"></label>
+        <label class="ed-range">饱和度 <span id="vSat">100</span><input type="range" id="rSat" min="0" max="220" value="100"></label>
+      </div>
+      <div class="ed-sec">
+        <div class="ed-sec-t">一键美化</div>
+        <div class="ed-btn-grid">
+          <button data-fx="auto">✨ 自动</button>
+          <button data-fx="none">原图</button>
+        </div>
+      </div>
+      <div class="ed-sec">
+        <div class="ed-sec-t">滤镜</div>
+        <div class="fx-grid">
+          <button data-fx="gray"><i style="filter:grayscale(1)"></i>黑白</button>
+          <button data-fx="sepia"><i style="filter:sepia(1)"></i>复古</button>
+          <button data-fx="warm"><i style="filter:sepia(.4) saturate(1.4)"></i>暖色</button>
+          <button data-fx="cool"><i style="filter:hue-rotate(180deg) saturate(.8)"></i>冷色</button>
+          <button data-fx="vivid"><i style="filter:saturate(1.8) contrast(1.1)"></i>鲜艳</button>
+          <button data-fx="fade"><i style="filter:contrast(.8) brightness(1.1) sepia(.2)"></i>柔和</button>
+        </div>
+      </div>
+      <div class="ed-sec">
+        <div class="ed-sec-t">裁剪</div>
+        <div class="ed-btn-grid crop-grid">
+          <button data-crop="free">自由</button>
+          <button data-crop="1:1">1:1</button>
+          <button data-crop="4:3">4:3</button>
+          <button data-crop="3:4">3:4</button>
+          <button data-crop="16:9">16:9</button>
+          <button data-crop="9:16">9:16</button>
+        </div>
+        <div class="ed-hint">拖动图片四周控制点可调整裁剪区域</div>
+      </div>
+      <div class="ed-sec">
+        <div class="ed-sec-t">智能抠图 <span class="ed-tag-beta">纯色背景</span></div>
+        <div class="ed-btn-grid">
+          <button id="edCutout">✂ 去除背景</button>
+          <button id="edCutoutCancel">撤销抠图</button>
+        </div>
+        <label class="ed-range">容差 <span id="vTol">30</span><input type="range" id="rTol" min="5" max="90" value="30"></label>
+        <div class="ed-hint">适合证件照 / 纯色背景图，自动去除四角相近颜色</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 图片详情面板 -->
+<div class="detail-mask" id="detailMask">
+  <div class="detail-card">
+    <button class="detail-close" id="detailClose">✕</button>
+    <h3>图片详情</h3>
+    <div class="detail-preview"><img id="detailImg" src=""></div>
+    <div id="detailRows"></div>
+  </div>
+</div>
+
+<!-- 输入框对话框 -->
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <h3 id="modalTitle">新建相册</h3>
+    <input type="text" id="modalInput" placeholder="输入名称">
+    <div class="acts">
+      <button id="modalCancel">取消</button>
+      <button class="ok" id="modalOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 关于 / 题词面板 -->
+<div class="about-mask" id="aboutMask">
+  <div class="about-card">
+    <button class="about-close" id="aboutClose">✕</button>
+    <div class="about-seal">九</div>
+    <div class="about-brand">九爷出品 · 必属精品</div>
+    <div class="about-rule"></div>
+    <div class="about-poem">
+      <div class="poem-line">手握日月摘星辰</div>
+      <div class="poem-line">世间无我这般人</div>
+    </div>
+    <div class="about-sig">— 九爷出品 —</div>
+    <div class="about-ver" id="aboutVer">九爷相册管理 · 版本 1.7.1</div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="renderer.js"></script>
+</body>
+</html>

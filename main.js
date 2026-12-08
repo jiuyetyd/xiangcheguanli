@@ -1,0 +1,827 @@
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, protocol, Menu } = require('electron');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+
+/* ---- 可选启动参数：--data-dir=<绝对路径> 指定数据目录 ----
+ * 用途：隔离测试 / 便携使用。必须在 require catalog/scanner（其 init 会读取
+ * userData 路径）之前生效，否则隔离不完整。
+ */
+let dataDirOverride = null;
+for (const a of process.argv) {
+  const m = /^--data-dir=(.+)$/.exec(a);
+  if (m) dataDirOverride = path.resolve(m[1]);
+}
+if (dataDirOverride) {
+  try {
+    fs.mkdirSync(dataDirOverride, { recursive: true });
+    app.setPath('userData', dataDirOverride);
+  } catch (e) {
+    console.error('--data-dir 生效失败，回退默认目录', e);
+  }
+}
+
+const catalog = require('./catalog');
+const scanner = require('./scanner');
+const simscan = require('./simscan');
+const { readDims, indexFile, readExifLite } = require('./imgmeta');
+
+// 全程使用简体中文（菜单、原生对话框、日期格式）
+app.commandLine.appendSwitch('lang', 'zh-CN');
+app.setName('九爷相册管理');
+
+// 沿用旧版数据目录（%APPDATA%\myalbum），升级后收藏/相册/标签/缓存全部保留
+// （--data-dir 启动参数优先：上面的解析已在 require catalog 前改写过 userData）
+try {
+  if (!dataDirOverride) app.setPath('userData', path.join(app.getPath('appData'), 'myalbum'));
+} catch (e) {}
+
+let win = null;
+
+// 单实例锁：二次启动时聚焦已打开的窗口
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+}
+
+/* ============ 本地持久化状态 ============ */
+const STATE_PATH = () => path.join(app.getPath('userData'), 'state.json');
+const RECYCLE_DIR = () => path.join(app.getPath('userData'), 'RecycleBin');
+const THUMB_DIR = () => path.join(app.getPath('userData'), 'Thumbs');
+const DEFAULT_STATE = () => ({
+  favorites: [],
+  albums: [],
+  trashed: [],
+  folders: [],
+  tags: [],
+  photoTags: {},
+  settings: { theme: 'light', autoPlaySec: 3, thumbQuality: 'balanced' },
+  metaCache: {},
+});
+let state = DEFAULT_STATE();
+
+function loadState() {
+  try {
+    if (fs.existsSync(STATE_PATH())) {
+      const raw = JSON.parse(fs.readFileSync(STATE_PATH(), 'utf-8'));
+      const d = DEFAULT_STATE();
+      state = {
+        ...d, ...raw,
+        favorites: raw.favorites || [],
+        albums: raw.albums || [],
+        trashed: raw.trashed || [],
+        folders: raw.folders || [],
+        tags: raw.tags || [],
+        photoTags: raw.photoTags || {},
+        settings: { ...d.settings, ...(raw.settings || {}) },
+        metaCache: raw.metaCache || {},
+      };
+    }
+  } catch (e) { /* 用默认空状态 */ }
+}
+
+// 合并写盘：高频操作（收藏/贴标签）不再每次全量写文件
+let _saveTimer = null;
+function saveState() {
+  if (_saveTimer) return;
+  _saveTimer = setTimeout(() => {
+    _saveTimer = null;
+    flushState();
+  }, 400);
+}
+function flushState() {
+  try {
+    fs.mkdirSync(path.dirname(STATE_PATH()), { recursive: true });
+    fs.writeFileSync(STATE_PATH(), JSON.stringify(state), 'utf-8');
+  } catch (e) { console.error('saveState error', e); }
+}
+loadState();
+try { fs.mkdirSync(RECYCLE_DIR(), { recursive: true }); } catch (e) {}
+try { fs.mkdirSync(THUMB_DIR(), { recursive: true }); } catch (e) {}
+
+/* ============ 索引库：照片清单唯一来源 ============ */
+catalog.init(app.getPath('userData'));
+// 1.5 及更早版本只有 state.folders：迁移过来，首次进界面提示建索引（不自动扫盘）
+(function migrateFolders() {
+  if (!catalog.folders().length && state.folders.length) {
+    catalog.setFolders(state.folders);
+    catalog.flush();
+  } else if (catalog.folders().length) {
+    state.folders = catalog.folders();
+  }
+})();
+scanner.setEmitter((channel, payload) => {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+});
+
+/* ---- 相似扫描：进度上报 + 感知哈希 ph 批量回写 catalog ---- */
+let simSinkQueue = [];
+function flushSimSink() {
+  if (!simSinkQueue.length) return;
+  for (const [id, ph] of simSinkQueue) {
+    const cur = catalog.get(id);
+    if (cur) catalog.upsert({ ...cur, ph });   // catalog.upsert 是整条覆盖，先取出旧条目合并
+  }
+  simSinkQueue = [];
+  catalog.flush();
+}
+simscan.setEmitter((channel, payload) => {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+});
+simscan.setSink((id, ph) => {
+  simSinkQueue.push([id, ph]);
+  if (simSinkQueue.length >= 50) flushSimSink();   // 每 50 个落一次盘
+});
+
+/* ---- 相似扫描工作窗口：解码崩溃隔离 ----
+ * 解码在隐藏 BrowserWindow 的渲染进程进行，畸形图片导致的原生解码崩溃只
+ * 带走这个窗口；render-process-gone 时销毁并通知 simscan 重建续扫。 */
+let simWorkerWin = null;
+function ensureSimWorker() {
+  if (simWorkerWin && !simWorkerWin.isDestroyed()) return simWorkerWin;
+  const w = simWorkerWin = new BrowserWindow({
+    width: 480, height: 360,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'simworker-preload.js'),
+      backgroundThrottling: false,
+    },
+  });
+  w.setMenu(null);
+  w.on('closed', () => { if (simWorkerWin === w) simWorkerWin = null; });
+  // 页面就绪信号：loadFile 完成前 webContents.send 会静默丢消息，必须等它
+  const ready = new Promise((resolve) => {
+    w.webContents.once('did-finish-load', resolve);
+  });
+  w.webContents.on('render-process-gone', () => {
+    try { if (w && !w.isDestroyed()) w.destroy(); } catch (e) { /* 忽略 */ }
+    if (simWorkerWin === w) simWorkerWin = null;
+    simscan.onWorkerGone();   // 在途批记跳过 → 重建窗口 → 继续扫描
+  });
+  w.loadFile(path.join(__dirname, 'simworker.html'));
+  w._simReady = ready;
+  return w;
+}
+simscan.setWorkerFactory(() => ({ win: ensureSimWorker(), ready: simWorkerWin && simWorkerWin._simReady ? simWorkerWin._simReady : Promise.resolve() }));
+
+/* ============ 缩略图协议（替代 base64 传输，浏览器原生懒加载） ============ */
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'albumthumb',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true },
+}]);
+
+const photoIndex = new Map();   // id -> photo（缩略图协议用）
+function refreshPhotoIndex() {
+  photoIndex.clear();
+  for (const p of catalog.list()) photoIndex.set(p.id, p);
+}
+const thumbJobs = new Map();    // cacheFile -> Promise<Buffer>
+let thumbActive = 0;
+const thumbWaiters = [];
+function withThumbSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      thumbActive++;
+      fn().then(resolve, reject).finally(() => {
+        thumbActive--;
+        const next = thumbWaiters.shift();
+        if (next) next();
+      });
+    };
+    if (thumbActive < 4) run(); else thumbWaiters.push(run);
+  });
+}
+
+async function buildThumb(photo, maxW) {
+  const cacheFile = path.join(THUMB_DIR(), `${photo.id}_${maxW}.png`);
+  try {
+    const cs = await fsp.stat(cacheFile);
+    if (cs.size > 0 && cs.mtimeMs >= (photo.mtime || 0)) return await fsp.readFile(cacheFile);
+  } catch (e) {}
+
+  if (thumbJobs.has(cacheFile)) return thumbJobs.get(cacheFile);
+  const job = withThumbSlot(async () => {
+    let img = null;
+    // Windows/macOS：调用系统缩略图缓存，比整图解码快很多
+    try {
+      img = await nativeImage.createThumbnailFromPath(photo.path, { width: maxW, height: maxW });
+    } catch (e) {}
+    if (!img || img.isEmpty()) {
+      try { img = nativeImage.createFromPath(photo.path); } catch (e) {}
+    }
+    if (!img || img.isEmpty()) return null;
+    const s = img.getSize();
+    if (s.width > maxW) img = img.resize({ width: maxW, quality: 'good' });
+    const png = img.toPNG();
+    fsp.writeFile(cacheFile, png).catch(() => {});
+    return png;
+  }).finally(() => thumbJobs.delete(cacheFile));
+  thumbJobs.set(cacheFile, job);
+  return job;
+}
+
+function registerThumbProtocol() {
+  protocol.handle('albumthumb', async (req) => {
+    try {
+      const u = new URL(req.url);
+      const id = u.hostname;
+      const w = Math.min(640, Math.max(80, parseInt(u.searchParams.get('w') || '260', 10) || 260));
+      let photo = photoIndex.get(id);
+      if (!photo) {
+        const t = state.trashed.find(x => x.id === id);
+        if (t) photo = { ...t, path: t.trashedPath };
+      }
+      if (!photo) return new Response('', { status: 404 });
+      const buf = await buildThumb(photo, w);
+      if (!buf) return new Response('', { status: 404 });
+      return new Response(buf, {
+        headers: {
+          'content-type': 'image/png',
+          'cache-control': 'public, max-age=31536000, immutable',
+        },
+      });
+    } catch (e) {
+      return new Response('', { status: 500 });
+    }
+  });
+}
+
+/* ============ 窗口 ============ */
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1360, height: 860, minWidth: 960, minHeight: 620,
+    title: '九爷相册管理',
+    backgroundColor: '#F4F6F8',
+    show: false,
+    autoHideMenuBar: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  setTimeout(() => { if (win && !win.isVisible()) win.show(); }, 3000);
+  win.loadFile('index.html');
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+/* ============ 中文菜单 ============ */
+function buildChineseMenu() {
+  const tpl = [
+    {
+      label: '文件',
+      submenu: [
+        { label: '添加照片文件夹…', accelerator: 'CmdOrCtrl+O', click: () => win && win.webContents.send('menu-add-folder') },
+        { type: 'separator' },
+        { label: '退出', role: 'quit' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { label: '撤销', role: 'undo' },
+        { label: '重做', role: 'redo' },
+        { type: 'separator' },
+        { label: '剪切', role: 'cut' },
+        { label: '复制', role: 'copy' },
+        { label: '粘贴', role: 'paste' },
+        { label: '全选', role: 'selectAll' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { label: '重新加载', role: 'reload' },
+        { label: '强制重新加载', role: 'forceReload' },
+        { type: 'separator' },
+        { label: '实际大小', role: 'resetZoom' },
+        { label: '放大', role: 'zoomIn' },
+        { label: '缩小', role: 'zoomOut' },
+        { type: 'separator' },
+        { label: '全屏', role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { label: '最小化', role: 'minimize' },
+        { label: '关闭', role: 'close' },
+      ],
+    },
+    {
+      label: '帮助',
+      submenu: [
+        {
+          label: '关于九爷相册管理',
+          click: () => {
+            dialog.showMessageBox(win, {
+              type: 'info',
+              title: '关于',
+              message: '九爷相册管理',
+              detail: `版本 ${app.getVersion()}\n九爷出品 · 必属精品\n本地照片管理，所有数据都保存在本机。`,
+              buttons: ['确定'],
+              noLink: true,
+            });
+          },
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(tpl));
+}
+
+app.whenReady().then(() => {
+  refreshPhotoIndex();
+  registerThumbProtocol();
+  buildChineseMenu();
+  createWindow();
+});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', () => { if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; flushState(); } });
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+
+/* ============ IPC ============ */
+
+// 选择照片文件夹（可多选）
+ipcMain.handle('select-folder', async () => {
+  const res = await dialog.showOpenDialog(win, {
+    properties: ['openDirectory', 'multiSelections'],
+    title: '选择存放照片的文件夹（可多选）',
+    buttonLabel: '选择文件夹',
+  });
+  if (res.canceled) return [];
+  return res.filePaths;
+});
+
+/* ---- 照片清单：只读索引库，启动与切页都不扫盘 ---- */
+function decoratePhoto(p, favSet, albumOf) {
+  return {
+    ...p,
+    ext: path.extname(p.name).toLowerCase().slice(1),
+    favorite: favSet.has(p.id),
+    albums: albumOf.get(p.id) || [],
+    tags: state.photoTags[p.id] || [],
+  };
+}
+function catalogPayload() {
+  const favSet = new Set(state.favorites);
+  const albumOf = new Map();
+  for (const a of state.albums) for (const id of (a.items || [])) {
+    if (!albumOf.has(id)) albumOf.set(id, []);
+    albumOf.get(id).push(a.id);
+  }
+  const photos = catalog.list()
+    .map(p => decoratePhoto(p, favSet, albumOf))
+    .sort((a, b) => b.date - a.date);
+  return {
+    folders: catalog.folders(),
+    photos,
+    count: photos.length,
+    indexedAt: catalog.indexedAt(),
+    busy: scanner.isBusy(),
+    status: scanner.status(),
+  };
+}
+
+ipcMain.handle('catalog-load', async () => catalogPayload());
+ipcMain.handle('scan-status', async () => scanner.status());
+ipcMain.handle('scan-cancel', async () => scanner.cancel());
+
+// 添加文件夹：只扫新加的这个目录，合并进索引；已添加的目录不再重复扫
+ipcMain.handle('catalog-add-folders', async (event, folders) => {
+  const list = (folders || []).filter(Boolean);
+  if (!list.length) return { ok: false, cancelled: true };
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, status: scanner.status() };
+  const res = await scanner.run('add', { folders: list });
+  refreshPhotoIndex();
+  state.folders = catalog.folders();
+  saveState();
+  return { ok: true, ...res };
+});
+
+// 手动同步：先比修改时间 + 文件大小，没变的照片一张都不读
+ipcMain.handle('catalog-sync', async () => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, status: scanner.status() };
+  if (!catalog.folders().length) return { ok: false, empty: true };
+  const res = await scanner.run('sync');
+  refreshPhotoIndex();
+  return { ok: true, ...res };
+});
+
+// 重建索引：忽略缓存全部重读（只在设置页提供）
+ipcMain.handle('catalog-rebuild', async () => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, status: scanner.status() };
+  if (!catalog.folders().length) return { ok: false, empty: true };
+  const res = await scanner.run('rebuild');
+  refreshPhotoIndex();
+  return { ok: true, ...res };
+});
+
+// 移除文件夹：只从索引里去掉条目，磁盘上的照片不动
+ipcMain.handle('catalog-remove-folder', async (event, folder) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  // 大小写规范化：catalog.removeFolder 是精确匹配，先把传入目录对齐到 folders 里的真实条目
+  let target = folder;
+  const lower = String(folder || '').toLowerCase();
+  const match = catalog.folders().find(f => f.toLowerCase() === lower);
+  if (match) target = match;
+  const n = catalog.removeFolder(target);
+  catalog.flush();
+  refreshPhotoIndex();
+  state.folders = catalog.folders();
+  saveState();
+  return { ok: true, removed: n, ...catalogPayload() };
+});
+
+// 单个文件入索引（保存新图片后用，避免为此整目录重扫）
+async function addFileToCatalog(fp) {
+  const st = await fsp.stat(fp);
+  const id = crypto.createHash('md5').update(fp).digest('hex');
+  const meta = await indexFile(fp, st.size);
+  const roots = catalog.folders();
+  const root = roots.find(r => fp.startsWith(r + path.sep)) || path.dirname(fp);
+  catalog.upsert({
+    id, path: fp, name: path.basename(fp), size: st.size, mtime: st.mtimeMs,
+    date: st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs,
+    width: meta.width, height: meta.height, hash: meta.hash, root,
+  });
+  catalog.flush();
+  refreshPhotoIndex();
+  return id;
+}
+ipcMain.handle('catalog-add-file', async (event, fp) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  try { return { ok: true, id: await addFileToCatalog(fp) }; }
+  catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+});
+
+/* ---- 相似照片扫描（dHash 感知哈希） ---- */
+ipcMain.handle('similarity-scan', async () => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  // ph 已缓存的条目原样传入（simscan 直接参与聚类，不再解码），只补算缺 ph 的
+  const photos = catalog.list().map(p => ({ id: p.id, path: p.path, size: p.size, ph: p.ph || '' }));
+  const res = await simscan.run(photos);
+  flushSimSink();        // 收尾：把队列里剩余的 ph 落盘
+  catalog.flush();
+  refreshPhotoIndex();
+  return { ok: true, ...res };
+});
+
+ipcMain.handle('similarity-cancel', async () => simscan.cancel());
+
+// 工作窗口回传：批次解码结果 / 聚类结果，转发给 simscan（run 内部处理进度与 sink）
+ipcMain.on('sim-result', (event, payload) => {
+  simscan.onWorkerResult(payload);
+});
+
+// 清理前全文件校验：入参 [ids]（一组一数组，多组二维数组），逐个流式 sha256
+ipcMain.handle('verify-groups', async (event, groups) => {
+  const arr = (Array.isArray(groups) && Array.isArray(groups[0])) ? groups : [groups];
+  const map = {};
+  const errors = [];
+  for (const g of arr) {
+    for (const id of g || []) {
+      const p = catalog.get(id) || photoIndex.get(id);
+      if (!p || !p.path) { errors.push(id); continue; }
+      try {
+        const h = crypto.createHash('sha256');
+        await new Promise((resolve, reject) => {
+          const rs = fs.createReadStream(p.path);
+          rs.on('data', c => h.update(c));
+          rs.on('error', reject);
+          rs.on('end', resolve);
+        });
+        map[id] = 'f:' + h.digest('hex');
+      } catch (e) { errors.push(id); }
+    }
+  }
+  return { map, errors };
+});
+
+// 清空缩略图缓存
+ipcMain.handle('clear-thumb-cache', async () => {
+  try {
+    for (const f of await fsp.readdir(THUMB_DIR())) {
+      try { await fsp.unlink(path.join(THUMB_DIR(), f)); } catch (e) {}
+    }
+    return true;
+  } catch (e) { return false; }
+});
+
+// 读取原图 dataURL（编辑器 / 详情预览用，限制最大边避免过大）
+ipcMain.handle('image-dataurl', async (event, filePath, maxDim = 2600) => {
+  try {
+    let img = nativeImage.createFromPath(filePath);
+    if (img.isEmpty()) return null;
+    const s = img.getSize();
+    if (Math.max(s.width, s.height) > maxDim) {
+      const scale = maxDim / Math.max(s.width, s.height);
+      img = img.resize({ width: Math.max(1, Math.round(s.width * scale)), height: Math.max(1, Math.round(s.height * scale)) });
+    }
+    return img.toDataURL();
+  } catch (e) { return null; }
+});
+
+ipcMain.handle('open-image', async (event, filePath) => {
+  try { await shell.openPath(filePath); return true; } catch (e) { return false; }
+});
+
+ipcMain.handle('reveal-image', async (event, filePath) => {
+  try { shell.showItemInFolder(filePath); return true; } catch (e) { return false; }
+});
+
+ipcMain.handle('toggle-favorite', async (event, id, fav) => {
+  const s = new Set(state.favorites);
+  if (fav) s.add(id); else s.delete(id);
+  state.favorites = Array.from(s);
+  saveState();
+  return true;
+});
+
+/* ---- 相册管理 ---- */
+ipcMain.handle('get-albums', async () => state.albums);
+ipcMain.handle('create-album', async (event, name) => {
+  const album = { id: 'a_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name, items: [] };
+  state.albums.push(album);
+  saveState();
+  return album;
+});
+ipcMain.handle('rename-album', async (event, id, name) => {
+  const a = state.albums.find(x => x.id === id);
+  if (a) { a.name = name; saveState(); }
+  return !!a;
+});
+ipcMain.handle('delete-album', async (event, id) => {
+  state.albums = state.albums.filter(x => x.id !== id);
+  saveState();
+  return true;
+});
+ipcMain.handle('album-add', async (event, albumId, ids) => {
+  const a = state.albums.find(x => x.id === albumId);
+  if (a) { a.items = Array.from(new Set([...a.items, ...ids])); saveState(); }
+  return !!a;
+});
+ipcMain.handle('album-remove', async (event, albumId, id) => {
+  const a = state.albums.find(x => x.id === albumId);
+  if (a) { a.items = a.items.filter(x => x !== id); saveState(); }
+  return true;
+});
+
+/* ---- 标签系统 ---- */
+ipcMain.handle('get-tags', async () => ({ tags: state.tags, photoTags: state.photoTags }));
+ipcMain.handle('create-tag', async (event, name, color) => {
+  const tag = { id: 't_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name, color: color || '#0FB89A' };
+  state.tags.push(tag);
+  saveState();
+  return tag;
+});
+ipcMain.handle('delete-tag', async (event, id) => {
+  state.tags = state.tags.filter(t => t.id !== id);
+  for (const pid of Object.keys(state.photoTags)) {
+    state.photoTags[pid] = (state.photoTags[pid] || []).filter(t => t !== id);
+  }
+  saveState();
+  return true;
+});
+ipcMain.handle('toggle-photo-tag', async (event, photoId, tagId) => {
+  const arr = new Set(state.photoTags[photoId] || []);
+  if (arr.has(tagId)) arr.delete(tagId); else arr.add(tagId);
+  if (arr.size) state.photoTags[photoId] = Array.from(arr); else delete state.photoTags[photoId];
+  saveState();
+  return Array.from(arr);
+});
+
+/* ---- 设置 ---- */
+ipcMain.handle('get-settings', async () => state.settings);
+ipcMain.handle('set-settings', async (event, patch) => {
+  state.settings = { ...state.settings, ...patch };
+  saveState();
+  return state.settings;
+});
+
+/* ---- 回收站 ---- */
+ipcMain.handle('trash-photos', async (event, photos) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  const moved = [];
+  const failed = [];
+  for (const p of photos) {
+    try {
+      if (!fs.existsSync(p.path)) { failed.push({ id: p.id, name: p.name, reason: '文件不存在' }); continue; }
+      const dest = path.join(RECYCLE_DIR(), path.basename(p.path));
+      let finalDest = dest;
+      let i = 1;
+      while (fs.existsSync(finalDest)) {
+        const ext = path.extname(dest);
+        finalDest = path.join(RECYCLE_DIR(), `${path.basename(dest, ext)}_${i}${ext}`);
+        i++;
+      }
+      // rename 跨卷会抛 EXDEV，降级为复制+删除
+      try {
+        await fsp.rename(p.path, finalDest);
+      } catch (err) {
+        if (err.code === 'EXDEV' || err.code === 'EPERM' || err.code === 'EINVAL') {
+          await fsp.copyFile(p.path, finalDest);
+          await fsp.unlink(p.path);
+        } else {
+          throw err;
+        }
+      }
+      state.trashed.push({ ...p, originalPath: p.path, trashedPath: finalDest, trashedAt: Date.now() });
+      photoIndex.delete(p.id);
+      catalog.remove(p.id);      // 索引里不留残留记录
+      moved.push(p.id);
+    } catch (e) {
+      failed.push({ id: p.id, name: p.name, reason: String(e && e.message || e) });
+    }
+  }
+  state.favorites = state.favorites.filter(id => !moved.includes(id));
+  if (moved.length) { catalog.flush(); refreshPhotoIndex(); }
+  saveState();
+  return { moved, failed };
+});
+
+ipcMain.handle('get-trashed', async () => state.trashed);
+
+ipcMain.handle('restore-photo', async (event, id) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  const t = state.trashed.find(x => x.id === id);
+  if (!t) return false;
+  try {
+    if (fs.existsSync(t.trashedPath)) {
+      // rename 跨卷会抛 EXDEV，降级为复制+删除（删除失败忽略，回收站残留副本可接受）
+      try {
+        await fsp.rename(t.trashedPath, t.originalPath);
+      } catch (err) {
+        if (err.code === 'EXDEV' || err.code === 'EPERM' || err.code === 'EINVAL') {
+          await fsp.copyFile(t.trashedPath, t.originalPath);
+          try { fs.rmSync(t.trashedPath, { force: true }); } catch (e) {}
+        } else {
+          throw err;
+        }
+      }
+    }
+    state.trashed = state.trashed.filter(x => x.id !== id);
+    catalog.upsert({
+      id: t.id, path: t.originalPath, name: t.name, size: t.size, mtime: t.mtime,
+      date: t.date, width: t.width, height: t.height, hash: t.hash, root: t.root,
+    });
+    catalog.flush();
+    refreshPhotoIndex();
+    saveState();
+    return true;
+  } catch (e) { console.error('restore-photo failed', t && t.name, String(e && e.message || e)); return false; }
+});
+
+ipcMain.handle('delete-forever', async (event, id) => {
+  const t = state.trashed.find(x => x.id === id);
+  if (!t) return false;
+  try { if (fs.existsSync(t.trashedPath)) await fsp.unlink(t.trashedPath); } catch (e) {}
+  state.trashed = state.trashed.filter(x => x.id !== id);
+  saveState();
+  return true;
+});
+
+ipcMain.handle('empty-trash', async () => {
+  for (const t of state.trashed) {
+    try { if (fs.existsSync(t.trashedPath)) await fsp.unlink(t.trashedPath); } catch (e) {}
+  }
+  state.trashed = [];
+  saveState();
+  return true;
+});
+
+/* ---- 图片详情 / EXIF ---- */
+ipcMain.handle('image-details', async (event, p) => {
+  const exif = readExifLite(p.path);
+  let st = {};
+  try { st = fs.statSync(p.path); } catch (e) {}
+  let width = p.width, height = p.height;
+  // 扫描时未识别出尺寸的格式，打开详情再解码一次
+  if (!width || !height) {
+    try {
+      const d = await readDims(p.path);
+      if (d.width) { width = d.width; height = d.height; }
+    } catch (e) {}
+  }
+  return {
+    name: p.name, path: p.path, size: st.size || p.size,
+    width, height,
+    created: st.birthtimeMs || st.mtimeMs, modified: st.mtimeMs,
+    ext: path.extname(p.name).toLowerCase().slice(1),
+    exif,
+  };
+});
+
+/* ---- 保存 canvas 编码结果 ---- */
+ipcMain.handle('save-image-data', async (event, dataUrl, sourcePath, suffix, forceExt) => {
+  try {
+    const base64 = dataUrl.split(',')[1];
+    const buf = Buffer.from(base64, 'base64');
+    const dir = path.dirname(sourcePath);
+    const ext = path.extname(sourcePath);
+    const stem = path.basename(sourcePath, ext);
+    const finalExt = forceExt ? (forceExt.startsWith('.') ? forceExt : '.' + forceExt) : ext;
+    let dest = path.join(dir, `${stem}${suffix}${finalExt}`);
+    let i = 1;
+    while (fs.existsSync(dest)) {
+      dest = path.join(dir, `${stem}${suffix}_${i}${finalExt}`);
+      i++;
+    }
+    await fsp.writeFile(dest, buf);
+    try { await addFileToCatalog(dest); } catch (e) {}
+    return { ok: true, path: dest, size: buf.length };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+});
+
+// 批量复制导出
+ipcMain.handle('export-images', async (event, photos, destDir) => {
+  let n = 0;
+  for (const p of photos) {
+    try {
+      if (!fs.existsSync(p.path)) continue;
+      let dest = path.join(destDir, path.basename(p.path));
+      let i = 1;
+      while (fs.existsSync(dest)) {
+        const ext = path.extname(dest);
+        dest = path.join(destDir, `${path.basename(dest, ext)}_${i}${ext}`);
+        i++;
+      }
+      await fsp.copyFile(p.path, dest);
+      n++;
+    } catch (e) {}
+  }
+  return n;
+});
+
+ipcMain.handle('select-export-dir', async () => {
+  const res = await dialog.showOpenDialog(win, {
+    properties: ['openDirectory'],
+    title: '选择导出目标文件夹',
+    buttonLabel: '导出到此处',
+  });
+  if (res.canceled || !res.filePaths.length) return null;
+  return res.filePaths[0];
+});
+
+// 批量重命名
+ipcMain.handle('batch-rename', async (event, items) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  const map = [];
+  const failed = [];
+  for (const it of items) {
+    try {
+      if (!fs.existsSync(it.path)) { failed.push({ path: it.path, name: it.newName, reason: '文件不存在' }); continue; }
+      // 双保险：过滤文件名非法字符，过滤后为空则跳过计入失败
+      const newName = String(it.newName || '').replace(/[\\\/:*?"<>|\r\n]/g, '').trim();
+      if (!newName) { failed.push({ path: it.path, name: it.newName, reason: '文件名包含非法字符' }); continue; }
+      const dir = path.dirname(it.path);
+      let dest = path.join(dir, newName);
+      if (path.dirname(dest) !== dir) { failed.push({ path: it.path, name: newName, reason: '目标路径非法' }); continue; }
+      let i = 1;
+      if (dest !== it.path && fs.existsSync(dest)) {
+        const ext = path.extname(newName);
+        const stem = path.basename(newName, ext);
+        while (fs.existsSync(dest)) { dest = path.join(dir, `${stem}_${i}${ext}`); i++; }
+      }
+      if (dest === it.path) { map.push({ oldPath: it.path, newPath: dest, newName: path.basename(dest) }); continue; }
+      await fsp.rename(it.path, dest);
+      const oldId = crypto.createHash('md5').update(it.path).digest('hex');
+      const newId = crypto.createHash('md5').update(dest).digest('hex');
+      state.favorites = state.favorites.map(x => x === oldId ? newId : x);
+      state.albums.forEach(a => { a.items = (a.items || []).map(x => x === oldId ? newId : x); });
+      if (state.photoTags[oldId]) { state.photoTags[newId] = state.photoTags[oldId]; delete state.photoTags[oldId]; }
+      state.trashed.forEach(t => { if (t.id === oldId) t.id = newId; });
+      const cp = catalog.get(oldId);
+      if (cp) {
+        catalog.remove(oldId);
+        catalog.upsert({ ...cp, id: newId, path: dest, name: path.basename(dest) });
+      }
+      map.push({ oldPath: it.path, newPath: dest, newName: path.basename(dest), oldId, newId });
+    } catch (e) {
+      failed.push({ path: it.path, name: it.newName, reason: String(e && e.message || e) });
+    }
+  }
+  catalog.flush();
+  refreshPhotoIndex();
+  saveState();
+  return { map, failed };
+});
+
+ipcMain.handle('get-app-info', async () => ({ version: app.getVersion() }));
