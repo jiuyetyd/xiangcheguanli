@@ -60,9 +60,9 @@ body{
   border-bottom:1px solid var(--line)}
 .brand > div{min-width:0}
 /* 品牌题词：楷体 + 金/银双色 */
-.brand p{flex:1 0 100%;margin-top:0;line-height:1.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.brand p{flex:1 0 100%;margin-top:0;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .brand p .motto{font-family:"STKaiti","KaiTi","Songti SC",serif;display:inline-block;vertical-align:bottom}
-.brand p .motto-l1{font-size:11.5px;font-weight:700;letter-spacing:2.5px;
+.brand p .motto-l1{font-size:11.5px;font-weight:700;letter-spacing:1px;
   background:linear-gradient(90deg,#8C6D1F 0%,#D4AF37 55%,#8C6D1F 100%);
   -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
 .brand p .motto-l2{font-size:10px;letter-spacing:.5px;color:#6E7B87}
