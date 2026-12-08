@@ -59,17 +59,6 @@ body{
 .brand{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:2px 10px 14px;
   border-bottom:1px solid var(--line)}
 .brand > div{min-width:0}
-/* 品牌题词：楷体 + 金/银双色 */
-.brand p{flex:1 0 100%;margin-top:0;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.brand p .motto{font-family:"STKaiti","KaiTi","Songti SC",serif;display:inline-block;vertical-align:bottom}
-.brand p .motto-l1{font-size:11.5px;font-weight:700;letter-spacing:1px;
-  background:linear-gradient(90deg,#8C6D1F 0%,#D4AF37 55%,#8C6D1F 100%);
-  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
-.brand p .motto-l2{font-size:10px;letter-spacing:.5px;color:#6E7B87}
-body.theme-dark .brand p .motto-l1{
-  background:linear-gradient(90deg,#F5E6A8 0%,#D4AF37 55%,#F5E6A8 100%);
-  -webkit-background-clip:text;background-clip:text}
-body.theme-dark .brand p .motto-l2{color:#8FA0B0}
 .brand .logo{
   width:36px;height:36px;border-radius:11px;flex:none;
   background:linear-gradient(135deg,var(--teal),#37d0b4);
@@ -613,8 +602,8 @@ body.theme-dark .stat-box:hover,body.theme-dark .album-card:hover{box-shadow:0 1
 }
 
 /* ============ 性能与中文确认框（v1.5.0） ============ */
-/* 屏幕外卡片跳过布局与绘制，长列表滚动更顺 */
-.thumb{content-visibility:auto;contain-intrinsic-size:160px 160px}
+/* v1.8.5：移除 content-visibility:auto —— 占位高度与真实高度不符 + Chromium 合成
+   黑闪导致滚动黑屏；缩略图本就有 loading=lazy 懒加载，去掉后滚动黑屏消失 */
 .thumb-img{background:#E8ECEF}
 .confirm-text{font-size:13px;color:var(--sub);line-height:1.8;margin:6px 0 2px}
 
