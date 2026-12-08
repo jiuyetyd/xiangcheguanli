@@ -42,6 +42,48 @@ function fileUrl(p){
 }
 /* 过滤文件名非法字符（Windows 保留字符 + 换行），过滤后 trim */
 function sanitizeName(x){ return String(x||'').replace(/[\\\/:*?"<>|\r\n]/g,'').trim(); }
+/* 视频条目：索引里 kind==='video'，无 kind 视为照片（向后兼容旧索引） */
+function isVideo(p){ return !!p && p.kind === 'video'; }
+/* 时长：h:mm:ss 或 m:ss */
+function fmtDur(sec){
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${m}:${String(s).padStart(2,'0')}`;
+}
+/* 分辨率文案：拿不到显示 — */
+function fmtDims(p){ return (p.width && p.height) ? `${p.width}×${p.height}` : '—'; }
+
+/* ============ 视频缩略图：进入可视区才设 src（IntersectionObserver） ============ */
+let _vObserver = null;
+function videoObserver(){
+  if (_vObserver) return _vObserver;
+  _vObserver = new IntersectionObserver((ents) => {
+    for (const en of ents) {
+      const el = en.target;
+      if (en.isIntersecting) {
+        const src = el.dataset.vsrc;
+        if (src && !el.getAttribute('src')) {
+          el.src = src;
+          el.addEventListener('error', () => {
+            // Chromium 播不了的容器（avi/wmv/flv 等）：显示不支持提示层
+            el.classList.add('vunsup');
+            const tip = document.createElement('div');
+            tip.className = 'vunsup-tip';
+            tip.textContent = '该格式不支持在线播放';
+            (el.parentElement || el).appendChild(tip);
+          }, { once: true });
+        }
+      } else {
+        try { el.pause(); } catch (e) {}   // 离开视口暂停，不卸载
+      }
+    }
+  }, { rootMargin: '200px' });
+  return _vObserver;
+}
+function bindVideoThumbs(){
+  const ob = videoObserver();
+  $$('video.vthumb[data-vsrc]').forEach(el => ob.observe(el));
+}
 
 /* ============ 数据加载 ============ */
 async function init() {
@@ -185,7 +227,16 @@ function thumbSrc(p) {
   return `albumthumb://${p.id}?w=260&v=${v}`;
 }
 function thumbHTML(p, cls=''){
+  // 照片路径完全不变；视频不走 albumthumb 协议，直接 <video> 显示首帧，
+  // src 由 IntersectionObserver 进入可视区后从 data-vsrc 设置
+  if (isVideo(p)) {
+    return `<video class="vthumb ${cls}" data-vsrc="${fileUrl(p.path)}" preload="metadata" muted playsinline></video>`;
+  }
   return `<img data-id="${p.id}" src="${thumbSrc(p)}" loading="lazy" decoding="async" class="thumb-img loaded ${cls}" alt="">`;
+}
+/* 视频卡片的角标 + 时长（thumbCard / 去重卡统一使用） */
+function videoBadges(p){
+  return `<span class="vbadge">▶</span>${p.dur ? `<span class="vdur">${fmtDur(p.dur)}</span>` : ''}`;
 }
 
 /* ============ 去重分组 ============ */
@@ -261,6 +312,8 @@ function render() {
     case 'settings': renderSettings(); break;
     case 'tags': renderTags(); break;
   }
+  // 视频缩略图懒加载：每次重绘后重新观察新插入的 <video>
+  bindVideoThumbs();
   // 内容淡入（macOS 风格），仅切换页面/模式时触发，避免每次选择都动画
   if (_lastRenderKey !== (S.page+'|'+S.mode+'|'+S.sort+'|'+S.currentAlbumId+'|'+S.currentTag)) {
     _lastRenderKey = S.page+'|'+S.mode+'|'+S.sort+'|'+S.currentAlbumId+'|'+S.currentTag;
@@ -336,8 +389,12 @@ function renderBrowse() {
 function thumbCard(p) {
   const tagDots = (p.tags||[]).map(id=>tagById(id)).filter(Boolean).slice(0,3)
     .map(t=>`<i class="tdot" style="background:${t.color}" title="${esc(t.name)}"></i>`).join('');
+  // 视频卡片：<video> + 右上角 ▶ 角标 + 左下角时长（0 则不显示）
+  const media = isVideo(p)
+    ? `${thumbHTML(p)}${videoBadges(p)}`
+    : thumbHTML(p);
   return `<div class="thumb ${S.selected.has(p.id)?'sel':''}" data-id="${p.id}" data-open="${p.id}">
-    ${thumbHTML(p)}<div class="check">✓</div>
+    ${media}<div class="check">✓</div>
     ${p.favorite ? `<span class="fav">${ico.heart}</span>` : ''}
     ${tagDots ? `<span class="tdots">${tagDots}</span>` : ''}
   </div>`;
@@ -482,7 +539,9 @@ function dupGroupHTML(kind, gi, members) {
   let html = `<div class="dup-group"><h4>${label} <span class="pill">点击照片标记要清理的</span></h4><div class="dup-row">`;
   members.forEach(p => {
     const marked = S.dupMarked.has(p.id);
-    html += `<div class="dup-item ${marked ? 'marked' : ''}" data-g="${gi}" data-gk="${kind}" data-p="${p.id}" title="单击标记要清理 · 双击查看大图">${thumbHTML(p)}<div class="mark">${marked ? '✕' : '○'}</div><div class="info">${p.width}×${p.height} · ${fmtSize(p.size)} · ${esc(lastDirName(p.path))} · ${fmtDate(p.date)}</div></div>`;
+    // 视频与其他条目统一卡片风格（▶ 角标），信息行分辨率拿不到显示「视频」
+    const dims = isVideo(p) ? (p.width && p.height ? `${p.width}×${p.height}` : '视频') : `${p.width}×${p.height}`;
+    html += `<div class="dup-item ${marked ? 'marked' : ''}" data-g="${gi}" data-gk="${kind}" data-p="${p.id}" title="单击标记要清理 · 双击查看大图">${thumbHTML(p)}${isVideo(p)?videoBadges(p):''}<div class="mark">${marked ? '✕' : '○'}</div><div class="info">${dims} · ${fmtSize(p.size)} · ${esc(lastDirName(p.path))} · ${fmtDate(p.date)}</div></div>`;
   });
   html += '</div></div>';
   return html;
@@ -520,17 +579,48 @@ function renderDedup() {
 
   /* ---- 底部操作条：两个区块共用 ---- */
   if (S.dupGroups.length || S.simGroups.length) {
-    html += `<div class="batch-bar"><span class="cnt" id="dupCnt"></span><span class="sp"></span><button class="primary" id="btnCleanMarked" ${S.dupMarked.size ? '' : 'disabled'}>清理所选</button></div>`;
+    html += `<div class="batch-bar"><span class="cnt" id="dupCnt"></span><span class="sp"></span><button id="btnMarkAll">一键选择</button><button id="btnMarkNone">清空选择</button><button class="primary" id="btnCleanMarked" ${S.dupMarked.size ? '' : 'disabled'}>清理所选</button></div>`;
   }
   content.innerHTML = html;
   updateDupBar();
+  bindVideoThumbs();   // renderDedup 也会被相似扫描事件直接调用，绕过 render()，这里补观察
 
   /* ---- 事件 ---- */
   const bs = $('#btnSimScan'); if (bs) bs.onclick = startSimScan;
   const bsx = $('#btnSimCancel'); if (bsx) bsx.onclick = () => { window.api.similarityCancel(); toast('正在取消…'); };
   const rs = $('#btnRescanSim'); if (rs) rs.onclick = startSimScan;
   const bc = $('#btnCleanMarked'); if (bc) bc.onclick = cleanMarked;
+  const bma = $('#btnMarkAll'); if (bma) bma.onclick = markAllDup;
+  const bmn = $('#btnMarkNone'); if (bmn) bmn.onclick = () => { S.dupMarked.clear(); refreshDupMarks(); };
   bindDupItems();
+}
+
+/* ---- 一键选择：每组自动保留一张最优，其余标记待清理 ---- */
+function dupKeepOf(members) {
+  let best = members[0];
+  for (const p of members) {
+    if ((p.width * p.height > best.width * best.height)
+      || (p.width * p.height === best.width * best.height && p.date > best.date)
+      || (p.width * p.height === best.width * best.height && p.date === best.date && p.size > best.size)) best = p;
+  }
+  return best;
+}
+function markAllDup() {
+  let n = 0;
+  S.dupGroups.forEach(g => {
+    const members = g.filter(Boolean);
+    if (members.length < 2) return;
+    const keep = dupKeepOf(members);
+    members.forEach(p => { if (p.id !== keep.id) { if (!S.dupMarked.has(p.id)) n++; S.dupMarked.add(p.id); } });
+  });
+  S.simGroups.forEach(g => {
+    const members = g.map(photoById).filter(Boolean);
+    if (members.length < 2) return;
+    const keep = dupKeepOf(members);
+    members.forEach(p => { if (p.id !== keep.id) { if (!S.dupMarked.has(p.id)) n++; S.dupMarked.add(p.id); } });
+  });
+  refreshDupMarks();
+  toast(n ? `已标记 ${n} 张（每组保留一张最优）` : '没有需要清理的重复项');
 }
 
 /* ---- 去重页点选：单击切标记（延时防误触双击），双击开查看器 ---- */
@@ -563,6 +653,17 @@ function toggleDupMark(id) {
     const badge = el.querySelector('.mark');
     if (badge) badge.textContent = S.dupMarked.has(id) ? '✕' : '○';
   }
+  updateDupBar();
+}
+
+/* 批量标记/清空后统一刷新所有卡片标记态与底部统计 */
+function refreshDupMarks() {
+  content.querySelectorAll('.dup-item').forEach(el => {
+    const on = S.dupMarked.has(el.dataset.p);
+    el.classList.toggle('marked', on);
+    const badge = el.querySelector('.mark');
+    if (badge) badge.textContent = on ? '✕' : '○';
+  });
   updateDupBar();
 }
 
@@ -648,8 +749,9 @@ async function startSimScan() {
 function renderTrash() {
   let html=`<div class="sec-title"><h3>回收站</h3><span class="hint">${S.trashed.length} 张 · <span id="emptyTrash" style="color:#E5484D;cursor:pointer;font-weight:700">清空</span></span></div>`;
   if(!S.trashed.length){content.innerHTML=html+`<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg></div><h3>回收站是空的</h3></div>`;return;}
-  html+=S.trashed.map(t=>`<div class="trash-item"><img src="${thumbSrc(t)}" loading="lazy" alt=""><div class="meta"><h4>${esc(t.name)}</h4><p>删除于 ${fmtDateFull(t.trashedAt)}</p></div><button data-restore="${t.id}">恢复</button><button class="del" data-delForever="${t.id}">彻底删除</button></div>`).join('');
+  html+=S.trashed.map(t=>`<div class="trash-item">${isVideo(t)?`<video class="vthumb" data-vsrc="${fileUrl(t.trashedPath||t.path)}" preload="metadata" muted playsinline></video>`:`<img src="${thumbSrc(t)}" loading="lazy" alt="">`}<div class="meta"><h4>${esc(t.name)}</h4><p>删除于 ${fmtDateFull(t.trashedAt)}</p></div><button data-restore="${t.id}">恢复</button><button class="del" data-delForever="${t.id}">彻底删除</button></div>`).join('');
   content.innerHTML=html;
+  bindVideoThumbs();
   $('#emptyTrash').onclick=async()=>{if(!(await askConfirm('确定清空回收站吗？\n此操作不可恢复。')))return; await window.api.emptyTrash();S.trashed=[];render();toast('回收站已清空');};
   $$('[data-restore]').forEach(el=>el.onclick=async()=>{const res=await window.api.restorePhoto(el.dataset.restore); if(res && res.busy){toast('正在处理索引，请稍后再试');return;} if(res===true){toast('已恢复照片');await reloadCatalog();}else toast('恢复失败，原文件夹可能已改变');});
   $$('[data-delForever]').forEach(el=>el.onclick=async()=>{if(!(await askConfirm('彻底删除后不可恢复，确定吗？')))return; await window.api.deleteForever(el.dataset.delForever);S.trashed=await window.api.getTrashed();render();toast('已彻底删除');});
@@ -718,6 +820,7 @@ function renderStats() {
   const total=S.photos.length;
   const totalSize=S.photos.reduce((n,p)=>n+p.size,0);
   const favs=S.photos.filter(p=>p.favorite).length;
+  const vids=S.photos.filter(p=>isVideo(p)).length;
   const totalDays=new Set(S.photos.map(p=>fmtDate(p.date))).size;
   const byExt={}; for(const p of S.photos){const e=(p.ext||'jpg').toUpperCase();byExt[e]=(byExt[e]||0)+1;}
   const extArr=Object.entries(byExt).sort((a,b)=>b[1]-a[1]);
@@ -734,6 +837,7 @@ function renderStats() {
       <div class="stat-box"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 7h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 7l3-3h10l3 3"/></svg></div><div class="num">${fmtSize(totalSize)}</div><div class="lab">占用空间</div></div>
       <div class="stat-box"><div class="ic">${ico.heart}</div><div class="num">${favs}</div><div class="lab">收藏照片</div></div>
       <div class="stat-box"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div><div class="num">${totalDays}</div><div class="lab">记录天数</div></div>
+      <div class="stat-box"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.5l5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg></div><div class="num">${vids}</div><div class="lab">视频</div></div>
     </div>
     <div class="stat-panel"><h4>📁 格式分布</h4>${extArr.map(([e,n])=>`<div class="bar-row"><div class="bl">${e}</div><div class="bt"><div class="bf" style="width:${n/maxExt*100}%"></div></div><div class="bv">${n} 张</div></div>`).join('')||'<p style="color:var(--sub);font-size:12px">暂无数据</p>'}</div>
     <div class="stat-panel"><h4>📅 年份分布</h4>${yearArr.map(([y,n])=>`<div class="bar-row"><div class="bl">${y}</div><div class="bt"><div class="bf" style="width:${n/maxYear*100}%"></div></div><div class="bv">${n} 张</div></div>`).join('')||'<p style="color:var(--sub);font-size:12px">暂无数据</p>'}</div>
@@ -995,32 +1099,66 @@ function openViewer(id, list) {
 const _preload = new Map(); // path -> Image，预加载缓存
 function preloadAt(i) {
   const p = S.viewerList[(i + S.viewerList.length) % S.viewerList.length];
-  if (!p || _preload.has(p.path)) return;
+  if (!p || isVideo(p) || _preload.has(p.path)) return;   // 视频不预载
   const im = new Image(); im.src = fileUrl(p.path); _preload.set(p.path, im);
 }
 function showViewer() {
   const p=S.viewerList[S.viewerIdx]; if(!p)return;
-  const vimg=$('#vImg');
-  vimg.classList.remove('loaded');
-  vimg.src=fileUrl(p.path);
-  if (vimg.complete) vimg.classList.add('loaded');
-  else vimg.onload=()=>vimg.classList.add('loaded');
+  const vimg=$('#vImg'), vvid=$('#vVideo'), verr=$('#vVErr');
+  if (isVideo(p)) {
+    // 视频：隐藏 <img>，走 <video> 自动播放；不支持格式由 error 事件显示提示层
+    verr.style.display='none';
+    vimg.style.display='none'; vvid.style.display='';
+    vvid.src=fileUrl(p.path);
+    const play=vvid.play(); if (play && play.catch) play.catch(()=>{});
+    const metaParts=[fmtDateFull(p.date)];
+    if (p.dur) metaParts.push(fmtDur(p.dur));
+    if (p.width && p.height) metaParts.push(`${p.width}×${p.height}`);
+    metaParts.push(fmtSize(p.size));
+    $('#vMeta').textContent=metaParts.join(' · ');
+    $('#vEdit').style.display='none';   // 视频不提供图片编辑
+  } else {
+    // 照片：暂停并清空视频 src 释放解码资源，恢复原有 <img> 逻辑
+    try { vvid.pause(); } catch (e) {}
+    vvid.removeAttribute('src'); vvid.load();
+    verr.style.display='none';
+    vvid.style.display='none'; vimg.style.display='';
+    $('#vEdit').style.display='';
+    vimg.classList.remove('loaded');
+    vimg.src=fileUrl(p.path);
+    if (vimg.complete) vimg.classList.add('loaded');
+    else vimg.onload=()=>vimg.classList.add('loaded');
+    $('#vMeta').textContent=`${fmtDateFull(p.date)} · ${p.width}×${p.height} · ${fmtSize(p.size)}`;
+  }
   $('#vTitle').textContent=p.name;
-  $('#vMeta').textContent=`${fmtDateFull(p.date)} · ${p.width}×${p.height} · ${fmtSize(p.size)}`;
   $('#vFav').textContent=p.favorite?'♥':'♡'; $('#vFav').style.color=p.favorite?'#FF5A7A':'#fff';
   // 空闲预加载前后各两张，翻页几乎无等待
   const idle = window.requestIdleCallback || ((fn)=>setTimeout(fn,120));
   idle(()=>{ preloadAt(S.viewerIdx+1); preloadAt(S.viewerIdx+2); preloadAt(S.viewerIdx-1); preloadAt(S.viewerIdx-2); });
+  // 幻灯片进行中遇视频：按视频时长停留（无时长固定 8 秒），照片维持设置间隔
+  if (S.playing) restartSlideTimer(p);
 }
-function closeViewer() { stopSlideshow(); $('#viewer').classList.remove('on'); }
+function closeViewer() {
+  stopSlideshow();
+  const vvid=$('#vVideo');
+  if (vvid) { try { vvid.pause(); } catch (e) {} vvid.removeAttribute('src'); vvid.load(); }
+  const verr=$('#vVErr'); if (verr) verr.style.display='none';
+  $('#viewer').classList.remove('on');
+}
 function navViewer(step) { if(S.viewerList.length<1)return; S.viewerIdx=(S.viewerIdx+step+S.viewerList.length)%S.viewerList.length; showViewer(); }
 
 /* ============ 幻灯片 ============ */
+/* 幻灯片停留时间：照片按设置间隔；视频按视频时长（无时长固定 8 秒） */
+function restartSlideTimer(p){
+  clearInterval(S.playTimer);
+  const wait = isVideo(p) ? ((p.dur > 0 ? p.dur : 8) + 0.5) * 1000 : (S.settings.autoPlaySec || 3) * 1000;
+  S.playTimer=setInterval(()=>navViewer(1), wait);
+}
 function toggleSlideshow() {
   if(S.playing){stopSlideshow();toast('已暂停幻灯片');return;}
   if(S.viewerList.length<2){toast('至少需要 2 张照片');return;}
   S.playing=true; $('#vPlay').textContent='⏸ 暂停'; $('#vPlay').classList.add('slide-on');
-  S.playTimer=setInterval(()=>navViewer(1),(S.settings.autoPlaySec||3)*1000);
+  restartSlideTimer(S.viewerList[S.viewerIdx]);
   toast('幻灯片播放中');
 }
 function stopSlideshow(){ S.playing=false; clearInterval(S.playTimer); S.playTimer=null; const b=$('#vPlay'); if(b){b.textContent='▶ 幻灯片';b.classList.remove('slide-on');} }
@@ -1031,14 +1169,30 @@ async function openDetail(p) {
   $('#detailRows').innerHTML='<div style="color:var(--sub);font-size:12px;padding:10px 0">读取中…</div>';
   mask.classList.add('on');
   const d=await window.api.imageDetails(p);
-  $('#detailImg').src=thumbSrc(p);
+  // 预览：照片用缩略图协议 <img>；视频换 <video>（协议对视频只返回透明兜底图）
+  const dImg=$('#detailImg'), dBox=dImg.parentElement;
+  if (isVideo(p)) {
+    dImg.style.display='none';
+    let dv=dBox.querySelector('video');
+    if (!dv) { dv=document.createElement('video'); dv.controls=true; dv.muted=true; dv.playsInline=true; dv.preload='metadata'; dBox.appendChild(dv); }
+    dv.src=fileUrl(p.path); dv.style.display='';
+  } else {
+    const dv=dBox.querySelector('video');
+    if (dv) { try { dv.pause(); } catch (e) {} dv.removeAttribute('src'); dv.style.display='none'; }
+    dImg.style.display='';
+    dImg.src=thumbSrc(p);
+  }
   const rows=[
-    ['文件名',d.name],['格式',d.ext?.toUpperCase()],['分辨率',`${d.width} × ${d.height}`],
-    ['文件大小',fmtSize(d.size)],['拍摄时间',d.exif?.dateTaken||d.exif?.dateTime||fmtDateFull(p.date)],
+    ['文件名',d.name],['格式',d.ext?.toUpperCase()],['分辨率',(d.width&&d.height)?`${d.width} × ${d.height}`:'—'],
+    ['文件大小',fmtSize(d.size)],
+  ];
+  if (isVideo(p)) rows.push(['时长',fmtDur(p.dur||0)]);
+  rows.push(
+    ['拍摄时间',d.exif?.dateTaken||d.exif?.dateTime||fmtDateFull(p.date)],
     ['相机',[d.exif?.make,d.exif?.model].filter(Boolean).join(' ')||'—'],
     ['创建时间',fmtDateFull(d.created)],['修改时间',fmtDateFull(d.modified)],
     ['所在文件夹',d.path.substring(0,Math.max(d.path.lastIndexOf('\\'),d.path.lastIndexOf('/')))],
-  ];
+  );
   $('#detailRows').innerHTML=rows.map(([k,v])=>`<div class="detail-row"><span class="k">${k}</span><span class="v">${esc(v||'—')}</span></div>`).join('')
     +`<div style="margin-top:16px"><div style="font-size:12px;font-weight:700;margin-bottom:9px">标签</div>
       <div style="display:flex;flex-wrap:wrap;gap:8px">${S.tags.map(t=>`<span class="tag-chip ${(p.tags||[]).includes(t.id)?'on':''}" data-dtag="${t.id}" style="background:${t.color}22;color:${t.color}"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span>`).join('')||'<span style="color:var(--sub);font-size:12px">暂无标签，去「标签管理」新建</span>'}</div></div>`;
@@ -1210,6 +1364,11 @@ function bindGlobal() {
   $('#vPrev').onclick=()=>navViewer(-1);
   $('#vNext').onclick=()=>navViewer(1);
   $('#vImg').onclick=closeViewer;
+  // 查看器视频解码失败（Chromium 不支持的容器格式）：显示不支持提示层
+  $('#vVideo').addEventListener('error', () => {
+    const verr=$('#vVErr');
+    if (verr && $('#viewer').classList.contains('on') && $('#vVideo').style.display !== 'none') verr.style.display='flex';
+  });
   $('#vPlay').onclick=toggleSlideshow;
   $('#vInfo').onclick=()=>{const p=S.viewerList[S.viewerIdx];if(p)openDetail(p);};
   $('#vEdit').onclick=()=>{const p=S.viewerList[S.viewerIdx];if(p)openEditor(p);};

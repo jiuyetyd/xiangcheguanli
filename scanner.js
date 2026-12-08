@@ -8,9 +8,10 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const catalog = require('./catalog');
-const { indexFile } = require('./imgmeta');
+const { indexFile, VIDEO_EXT } = require('./imgmeta');
 
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
+const ALL_EXT = new Set([...IMG_EXT, ...VIDEO_EXT]);   // 图片 + 视频，同入扫描白名单
 const MAX_DEPTH = 8;
 const WALK_CONCURRENCY = 8;
 const STAT_CONCURRENCY = 24;
@@ -90,7 +91,7 @@ async function enumerate(roots, token, tick) {
         const full = path.join(item.dir, ent.name);
         if (ent.isDirectory()) {
           if (item.depth < MAX_DEPTH && !seenDirs.has(full)) { seenDirs.add(full); queue.push({ dir: full, depth: item.depth + 1 }); }
-        } else if (ent.isFile() && IMG_EXT.has(path.extname(ent.name).toLowerCase())) {
+        } else if (ent.isFile() && ALL_EXT.has(path.extname(ent.name).toLowerCase())) {
           files.push(full);
         }
       }
@@ -198,6 +199,8 @@ async function run(mode, opts = {}) {
     await runPool(needFill, FILL_CONCURRENCY, token, async (item) => {
       const meta = await indexFile(item.fp, item.st.size);
       const had = next.has(item.id);
+      // 视频条目带 kind:'video' + dur（秒）；照片不写 kind，向后兼容：无 kind 视为照片
+      const isVideo = VIDEO_EXT.has(path.extname(item.fp).toLowerCase());
       const entry = {
         id: item.id,
         path: item.fp,
@@ -209,7 +212,9 @@ async function run(mode, opts = {}) {
         height: meta.height,
         hash: meta.hash,
         root: rootOf(item.fp, roots),
+        dur: isVideo ? (meta.dur || 0) : 0,
       };
+      if (isVideo) entry.kind = 'video';
       next.set(item.id, entry);
       if (had) updated++; else added++;
     }, (done) => { active.progress.done = done; emit(); });

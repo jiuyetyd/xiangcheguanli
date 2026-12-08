@@ -180,6 +180,8 @@ protocol.registerSchemesAsPrivileged([{
 }]);
 
 const photoIndex = new Map();   // id -> photo（缩略图协议用）
+// 1×1 透明 PNG（视频条目命中缩略图协议时的兜底图）
+const TRANSPARENT_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 function refreshPhotoIndex() {
   photoIndex.clear();
   for (const p of catalog.list()) photoIndex.set(p.id, p);
@@ -241,6 +243,12 @@ function registerThumbProtocol() {
         if (t) photo = { ...t, path: t.trashedPath };
       }
       if (!photo) return new Response('', { status: 404 });
+      // 视频卡片不走缩略图协议（渲染层直接用 <video>），这里返回 1×1 透明 PNG 兜底
+      if (photo.kind === 'video') {
+        return new Response(Buffer.from(TRANSPARENT_PNG, 'base64'), {
+          headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=31536000, immutable' },
+        });
+      }
       const buf = await buildThumb(photo, w);
       if (!buf) return new Response('', { status: 404 });
       return new Response(buf, {
@@ -473,13 +481,16 @@ ipcMain.handle('catalog-add-file', async (event, fp) => {
 /* ---- 相似照片扫描（dHash 感知哈希） ---- */
 ipcMain.handle('similarity-scan', async () => {
   if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  // 本轮相似识别只针对照片：视频（kind==='video'）跳过，工作窗口的 <img> 解码不了视频
+  const all = catalog.list();
+  const videoSkipped = all.filter(p => p.kind === 'video').length;
   // ph 已缓存的条目原样传入（simscan 直接参与聚类，不再解码），只补算缺 ph 的
-  const photos = catalog.list().map(p => ({ id: p.id, path: p.path, size: p.size, ph: p.ph || '' }));
+  const photos = all.filter(p => p.kind !== 'video').map(p => ({ id: p.id, path: p.path, size: p.size, ph: p.ph || '' }));
   const res = await simscan.run(photos);
   flushSimSink();        // 收尾：把队列里剩余的 ph 落盘
   catalog.flush();
   refreshPhotoIndex();
-  return { ok: true, ...res };
+  return { ok: true, ...res, videoSkipped };
 });
 
 ipcMain.handle('similarity-cancel', async () => simscan.cancel());
@@ -679,6 +690,7 @@ ipcMain.handle('restore-photo', async (event, id) => {
     catalog.upsert({
       id: t.id, path: t.originalPath, name: t.name, size: t.size, mtime: t.mtime,
       date: t.date, width: t.width, height: t.height, hash: t.hash, root: t.root,
+      kind: t.kind, dur: t.dur || 0,   // 视频恢复时保留 kind/dur（照片上为 undefined，写盘时自然省略）
     });
     catalog.flush();
     refreshPhotoIndex();
