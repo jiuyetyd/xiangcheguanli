@@ -1,6 +1,6 @@
 {
   "name": "jiuye-album",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "九爷相册管理 - 索引库架构：清单只从 catalog.json 读，扫描分段可取消，启动零磁盘遍历",
   "main": "main.js",
   "author": "九爷",

@@ -135,6 +135,7 @@ function applySettings() {
 function updateBadges() {
   $('#cntAll').textContent = S.photos.length;
   $('#cntFav').textContent = S.photos.filter(p => p.favorite).length;
+  $('#cntVideo').textContent = S.photos.filter(p => p.kind === 'video').length;
   $('#cntTrash').textContent = S.trashed.length;
   $('#cntDup').textContent = S.dupGroups.length;
 }
@@ -267,6 +268,7 @@ function lastDirName(pth){
 function currentPhotos() {
   let list = S.photos.slice();
   if (S.page === 'favorite') list = list.filter(p => p.favorite);
+  else if (S.page === 'video') list = list.filter(p => p.kind === 'video');
   else if (S.page === 'albums') list = S.currentAlbumId ? list.filter(p => (S.albums.find(a=>a.id===S.currentAlbumId)?.items||[]).includes(p.id)) : list;
   if (S.currentTag) list = list.filter(p => (p.tags||[]).includes(S.currentTag));
   if (S.keyword) {
@@ -289,6 +291,7 @@ function render() {
   updateBadges();
   const titles = {
     all:['全部照片',`${S.photos.length} 张照片`], favorite:['我的收藏',`${S.photos.filter(p=>p.favorite).length} 张收藏`],
+    video:['视频',`${S.photos.filter(p=>p.kind==='video').length} 个视频`],
     people:['人物相册','按人物智能聚合'], tags:['标签管理','给照片贴标签，快速归类'],
     albums:['自定义相册',`${S.albums.length} 个相册`], dedup:['智能去重',`发现 ${S.dupGroups.length} 组重复`],
     trash:['回收站',`${S.trashed.length} 张待清理`], stats:['统计分析','你的照片数据一览'], settings:['设置','偏好与文件夹管理'],
@@ -296,14 +299,14 @@ function render() {
   const [t, sub] = titles[S.page] || titles.all;
   $('#pageTitle').textContent = (S.page==='tags' && S.currentTag) ? (tagById(S.currentTag)?.name || t) : t;
   $('#pageSub').textContent = sub;
-  const browse = ['all','favorite'].includes(S.page);
+  const browse = ['all','favorite','video'].includes(S.page);
   $('#searchBox').style.display = (browse || (S.page==='tags' && S.currentTag)) ? 'flex' : 'none';
   $('#modeSwitch').style.display = browse ? 'flex' : 'none';
-  $('#sortBox').style.display = ['all','favorite'].includes(S.page) ? 'flex' : 'none';
+  $('#sortBox').style.display = ['all','favorite','video'].includes(S.page) ? 'flex' : 'none';
 
   if ((!S.folders.length || !S.photos.length) && !['trash','stats','settings'].includes(S.page)) { renderEmptyFolder(); return; }
   switch (S.page) {
-    case 'all': case 'favorite': renderBrowse(); break;
+    case 'all': case 'favorite': case 'video': renderBrowse(); break;
     case 'people': renderPeople(); break;
     case 'albums': renderAlbums(); break;
     case 'dedup': renderDedup(); break;
@@ -400,7 +403,9 @@ function thumbCard(p) {
   </div>`;
 }
 function renderEmptyList() {
-  const msg = S.page==='favorite' ? '还没有收藏的照片，浏览时点♡收藏' : S.currentTag ? '这个标签下还没有照片' : '没有找到匹配的照片';
+  const msg = S.page==='favorite' ? '还没有收藏的照片，浏览时点♡收藏'
+    : S.page==='video' ? '还没有视频，点右上角「增量同步」把视频文件补进索引'
+    : S.currentTag ? '这个标签下还没有照片' : '没有找到匹配的照片';
   content.innerHTML = `<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg></div><h3>${msg}</h3></div>`;
 }
 function bindBrowse() {
