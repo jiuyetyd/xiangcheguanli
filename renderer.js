@@ -10,6 +10,7 @@ const S = {
   simGroups: [],
   simScanned: false, simScanning: false,
   sort: 'date-desc',
+  filters: { type: 'all', fav: 'all', from: '', to: '', src: 'all', tag: 'all', folder: 'all' },
   photoOnly: false,   // 全部照片页：只看照片（隐藏视频）
   currentAlbumId: null, currentTag: null,
   playing: false, playTimer: null,
@@ -53,6 +54,163 @@ function fmtDur(sec){
 }
 /* 分辨率文案：拿不到显示 — */
 function fmtDims(p){ return (p.width && p.height) ? `${p.width}×${p.height}` : '—'; }
+
+/* ============ v1.9.1 高级筛选 / 搜索语法 ============ */
+const DEFAULT_FILTERS = { type: 'all', fav: 'all', from: '', to: '', src: 'all', tag: 'all', folder: 'all' };
+const FILTER_LABELS = {
+  type: '文件类型', fav: '收藏状态', from: '开始日期', to: '结束日期',
+  src: '日期来源', tag: '标签', folder: '文件夹', keyword: '搜索',
+};
+const FILTER_VALUES = {
+  type: { photo: '仅照片', video: '仅视频' },
+  fav: { yes: '已收藏', no: '未收藏' },
+  src: { exif: 'EXIF', filename: '文件名', media: '视频元数据', fs: '文件系统' },
+};
+/* 搜索框快捷语法：folder:2023 / tag:家人 / src:filename / date:2022-02 / after / before / year / type / fav */
+function parseQuery(q) {
+  const raw = String(q || '').trim();
+  const quick = {};
+  const re = /(folder|tag|src|type|fav|date|after|before|year)\s*[:：]\s*("[^"]+"|'[^']+'|\S+)/gi;
+  let m;
+  const rest = raw.replace(re, (full, key, val) => {
+    quick[key.toLowerCase()] = String(val).replace(/^["']|["']$/g, '').toLowerCase();
+    return ' ';
+  });
+  return { text: rest.trim().toLowerCase(), quick };
+}
+function fmtYMD(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function datePrefix(raw) { return String(raw || '').replace(/[\/]/g, '-').replace(/[^\d-]/g, ''); }
+function srcKey(raw) {
+  const v = String(raw || '').toLowerCase();
+  if (/^(exif|拍摄|相机)$/.test(v)) return 'exif';
+  if (/^(filename|文件名|名称)$/.test(v)) return 'filename';
+  if (/^(media|视频|元数据)$/.test(v)) return 'media';
+  if (/^(fs|文件系统|文件)$/.test(v)) return 'fs';
+  return v;
+}
+function favKey(raw) {
+  const v = String(raw || '').toLowerCase();
+  if (/^(yes|true|1|收藏|已收藏)$/.test(v)) return 'yes';
+  if (/^(no|false|0|未收藏)$/.test(v)) return 'no';
+  return '';
+}
+function typeKey(raw) {
+  const v = String(raw || '').toLowerCase();
+  if (/^(video|视频)$/.test(v)) return 'video';
+  if (/^(photo|image|照片)$/.test(v)) return 'photo';
+  return '';
+}
+function tagMatches(p, raw) {
+  const v = String(raw || '').toLowerCase();
+  if (!v) return true;
+  if ((p.tags || []).some(id => String(id).toLowerCase() === v)) return true;
+  const t = S.tags.find(x => x.id.toLowerCase() === v || x.name.toLowerCase().includes(v) || v.includes(x.name.toLowerCase()));
+  return t ? (p.tags || []).includes(t.id) : false;
+}
+function folderMatches(p, raw) {
+  const v = String(raw || '').toLowerCase();
+  if (!v) return true;
+  return [p.path, p.root, lastDirName(p.path)].some(x => String(x || '').toLowerCase().includes(v));
+}
+function applyQuickFilters(p, q) {
+  if (q.type && typeKey(q.type) && isVideo(p) !== (typeKey(q.type) === 'video')) return false;
+  if (q.fav && favKey(q.fav) && (!!p.favorite !== (favKey(q.fav) === 'yes'))) return false;
+  if (q.src && srcKey(q.src) !== srcKey(p.dateSrc || 'fs')) return false;
+  if (q.tag && !tagMatches(p, q.tag)) return false;
+  if (q.folder && !folderMatches(p, q.folder)) return false;
+  if (q.date && !fmtYMD(p.date).startsWith(datePrefix(q.date))) return false;
+  if (q.year && !String(new Date(p.date).getFullYear()).includes(String(q.year).replace(/\D/g, ''))) return false;
+  if (q.after && fmtYMD(p.date) < datePrefix(q.after)) return false;
+  if (q.before && fmtYMD(p.date) > datePrefix(q.before)) return false;
+  return true;
+}
+function hasActiveFilters() {
+  const f = S.filters;
+  const panel = Object.keys(DEFAULT_FILTERS).some(k => String(f[k] || '') !== String(DEFAULT_FILTERS[k] || ''));
+  if (panel) return true;
+  return Object.keys(parseQuery(S.keyword).quick).length > 0;
+}
+function activeFilterChips() {
+  const chips = [];
+  const f = S.filters;
+  for (const k of Object.keys(DEFAULT_FILTERS)) {
+    if (String(f[k] || '') === String(DEFAULT_FILTERS[k] || '')) continue;
+    const v = FILTER_VALUES[k] ? (FILTER_VALUES[k][f[k]] || f[k]) : f[k];
+    chips.push({ key: k, text: `${FILTER_LABELS[k]}：${v}` });
+  }
+  const q = parseQuery(S.keyword);
+  if (Object.keys(q.quick).length) chips.push({ key: 'keyword', text: `快捷条件：${S.keyword}` });
+  return chips;
+}
+function filterBarHTML(n) {
+  const chips = activeFilterChips();
+  if (!chips.length) return '';
+  return `<div class="filter-bar"><b>筛选出 ${n} 张</b>
+    ${chips.map(c => `<span class="filter-chip">${esc(c.text)}<i data-clear="${c.key}" title="移除条件">✕</i></span>`).join('')}
+    <span class="filter-clear" id="filterClearAll">清除全部筛选</span></div>`;
+}
+function bindFilterBar() {
+  $$('[data-clear]').forEach(el => el.onclick = () => clearOneFilter(el.dataset.clear));
+  const all = $('#filterClearAll');
+  if (all) all.onclick = resetAllFilters;
+}
+function clearOneFilter(key) {
+  if (key === 'keyword') {
+    S.keyword = '';
+    const el = $('#searchInput'); if (el) el.value = '';
+  } else {
+    S.filters[key] = DEFAULT_FILTERS[key];
+  }
+  render();
+}
+function resetAllFilters() {
+  S.filters = { ...DEFAULT_FILTERS };
+  S.keyword = '';
+  const el = $('#searchInput'); if (el) el.value = '';
+  closeFilterPanel(); render(); toast('已清除全部筛选');
+}
+function updateFilterUI() {
+  const btn = $('#btnFilter');
+  if (btn) btn.classList.toggle('active', hasActiveFilters());
+  const f = S.filters;
+  const set = (id, v) => { const el = $(id); if (el) el.value = v || ''; };
+  set('#fType', f.type); set('#fFav', f.fav); set('#fSrc', f.src);
+  set('#fTag', f.tag); set('#fFolder', f.folder); set('#fFrom', f.from); set('#fTo', f.to);
+  const fill = (id, pairs) => {
+    const el = $(id); if (!el) return;
+    const sig = JSON.stringify(pairs);
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    el.innerHTML = pairs.map(([v, t, title]) => `<option value="${esc(v)}"${title ? ` title="${esc(title)}"` : ''}>${esc(t)}</option>`).join('');
+    el.value = id === '#fTag' ? f.tag : f.folder;
+  };
+  fill('#fTag', [['all', '全部标签'], ...S.tags.map(t => [t.id, t.name])]);
+  const roots = S.folders.length ? S.folders : [...new Set(S.photos.map(p => p.root).filter(Boolean))];
+  fill('#fFolder', [['all', '全部文件夹'], ...roots.map(r => [r, lastDirName(r), r])]);
+}
+function toggleFilterPanel() {
+  const p = $('#filterPanel'); if (!p) return;
+  const on = !p.classList.contains('on');
+  if (on) updateFilterUI();
+  p.classList.toggle('on', on);
+  $('#btnFilter').classList.toggle('on', on);
+}
+function closeFilterPanel() {
+  const p = $('#filterPanel'); if (!p) return;
+  p.classList.remove('on');
+  const b = $('#btnFilter'); if (b) b.classList.remove('on');
+}
+function readFilterPanel() {
+  const get = (id) => { const el = $(id); return el ? el.value : DEFAULT_FILTERS[id]; };
+  S.filters = {
+    type: get('#fType'), fav: get('#fFav'), src: get('#fSrc'),
+    tag: get('#fTag'), folder: get('#fFolder'),
+    from: get('#fFrom'), to: get('#fTo'),
+  };
+}
 
 /* ============ 视频缩略图：进入可视区才设 src（IntersectionObserver） ============ */
 let _vObserver = null;
@@ -277,10 +435,38 @@ function currentPhotos() {
   }
   else if (S.page === 'albums') list = S.currentAlbumId ? list.filter(p => (S.albums.find(a=>a.id===S.currentAlbumId)?.items||[]).includes(p.id)) : list;
   if (S.currentTag) list = list.filter(p => (p.tags||[]).includes(S.currentTag));
-  if (S.keyword) {
-    const k = S.keyword.toLowerCase();
-    list = list.filter(p => p.name.toLowerCase().includes(k) || fmtDateFull(p.date).includes(S.keyword));
+
+  // 高级筛选只作用于浏览页，避免切到相册/标签页后出现看不见条件的“隐形过滤”
+  const advanced = ['all', 'favorite', 'video'].includes(S.page);
+  if (advanced) {
+    const f = S.filters;
+    if (f.type === 'photo') list = list.filter(p => !isVideo(p));
+    else if (f.type === 'video') list = list.filter(p => isVideo(p));
+    if (f.fav === 'yes') list = list.filter(p => !!p.favorite);
+    else if (f.fav === 'no') list = list.filter(p => !p.favorite);
+    if (f.from) list = list.filter(p => fmtYMD(p.date) >= f.from);
+    if (f.to) list = list.filter(p => fmtYMD(p.date) <= f.to);
+    if (f.src !== 'all') list = list.filter(p => srcKey(p.dateSrc || 'fs') === srcKey(f.src));
+    if (f.tag !== 'all') list = list.filter(p => (p.tags || []).includes(f.tag));
+    if (f.folder !== 'all') list = list.filter(p => (p.root || '') === f.folder || String(p.path || '').startsWith(f.folder));
   }
+
+  // 搜索框：快捷语法 + 自由文本（文件名 / 路径 / 文件夹 / 标签 / 日期）
+  const { text, quick } = parseQuery(S.keyword);
+  if (advanced && Object.keys(quick).length) list = list.filter(p => applyQuickFilters(p, quick));
+  if (text) {
+    list = list.filter(p => {
+      if (String(p.name || '').toLowerCase().includes(text)) return true;
+      if (String(p.path || '').toLowerCase().includes(text)) return true;
+      if (lastDirName(p.path).toLowerCase().includes(text)) return true;
+      if (fmtDateFull(p.date).toLowerCase().includes(text) || fmtYMD(p.date).includes(text)) return true;
+      return (p.tags || []).some(id => {
+        const t = tagById(id);
+        return t && t.name.toLowerCase().includes(text);
+      });
+    });
+  }
+
   const [field, dir] = S.sort.split('-');
   // 文件名自然排序：数字按数值比较（1.jpg、2.jpg、10.jpg），与 Windows 资源管理器习惯一致
   const _nameCollator = new Intl.Collator('zh', { numeric: true });
@@ -298,6 +484,7 @@ function currentPhotos() {
 function render() {
   hideYearNav();   // 年份快跳只在时间轴浏览页显示，renderBrowse 会按需重建
   updateBadges();
+  updateFilterUI();
   const titles = {
     all:['全部照片',`${S.photos.length} 张照片`], favorite:['我的收藏',`${S.photos.filter(p=>p.favorite).length} 张收藏`],
     video:['视频',`${S.photos.filter(p=>p.kind==='video').length} 个视频`],
@@ -312,10 +499,20 @@ function render() {
     const vids = S.photos.filter(p => isVideo(p)).length;
     sub = `${S.photos.length - vids} 张照片${vids ? `（已过滤 ${vids} 个视频）` : ''}`;
   }
+  if (['all', 'favorite', 'video'].includes(S.page)) {
+    const shown = currentPhotos().length;
+    const base = S.page === 'favorite' ? S.photos.filter(p => p.favorite).length
+      : S.page === 'video' ? S.photos.filter(p => p.kind === 'video').length
+      : S.photos.length;
+    if (shown !== base) sub = `${sub} · 筛选出 ${shown} 张`;
+  }
   $('#pageTitle').textContent = (S.page==='tags' && S.currentTag) ? (tagById(S.currentTag)?.name || t) : t;
   $('#pageSub').textContent = sub;
   const browse = ['all','favorite','video'].includes(S.page);
   $('#searchBox').style.display = (browse || (S.page==='tags' && S.currentTag)) ? 'flex' : 'none';
+  const fbVis = $('#btnFilter');
+  if (fbVis) fbVis.style.display = browse ? 'flex' : 'none';
+  if (!browse) closeFilterPanel();
   $('#modeSwitch').style.display = browse ? 'flex' : 'none';
   $('#sortBox').style.display = ['all','favorite','video'].includes(S.page) ? 'flex' : 'none';
   // 「只看照片」切换只在全部照片页显示
@@ -386,8 +583,13 @@ async function pickFolder() {
 /* ============ 浏览视图 ============ */
 function renderBrowse() {
   const list = currentPhotos();
-  if (!list.length) { renderEmptyList(); return; }
-  let html = '';
+  const bar = filterBarHTML(list.length);
+  if (!list.length) {
+    renderEmptyList();
+    if (bar) { content.insertAdjacentHTML('afterbegin', bar); bindFilterBar(); }
+    return;
+  }
+  let html = bar;
   if (S.mode === 'timeline') {
     const groups = groupByDate(list);
     for (const [date, items] of groups) {
@@ -408,6 +610,7 @@ function renderBrowse() {
   }
   if (S.selectMode) html += batchBarHTML();
   content.innerHTML = html;
+  bindFilterBar();
   bindBrowse();
   // 时间轴：右侧年份快跳导航（≥2 个年份才显示）
   if (S.mode === 'timeline') bindYearNav(groupByDate(list));
@@ -996,6 +1199,33 @@ function renderStats() {
   const byMonth={}; for(const p of S.photos){const d=new Date(p.date); const k=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; byMonth[k]=(byMonth[k]||0)+1;}
   const monthKeys=Object.keys(byMonth).sort().slice(-24);
   const maxMonth=Math.max(1,...monthKeys.map(k=>byMonth[k]));
+
+  /* v1.9.1：日期来源 / 文件夹占用 / 重复可释放空间 */
+  const SRC_LABEL = { exif:'EXIF 拍摄时间', filename:'文件名识别', media:'视频元数据', fs:'文件系统时间' };
+  const bySrc = { exif:0, filename:0, media:0, fs:0 };
+  for (const p of S.photos) { const k = bySrc[p.dateSrc] === undefined ? 'fs' : p.dateSrc; bySrc[k]++; }
+  const srcArr = Object.entries(bySrc).sort((a,b)=>b[1]-a[1]);
+  const maxSrc = Math.max(1, ...srcArr.map(x=>x[1]));
+  const realDate = bySrc.exif + bySrc.filename + bySrc.media;
+  const realPct = total ? Math.round(realDate / total * 100) : 0;
+
+  const byRoot = new Map();
+  for (const p of S.photos) {
+    const r = p.root || String(p.path || '').substring(0, Math.max(String(p.path).lastIndexOf('\\'), String(p.path).lastIndexOf('/')));
+    if (!byRoot.has(r)) byRoot.set(r, { n:0, size:0 });
+    const o = byRoot.get(r); o.n++; o.size += p.size || 0;
+  }
+  const rootArr = [...byRoot.entries()].sort((a,b)=>b[1].size-a[1].size).slice(0,8);
+  const maxRootSize = Math.max(1, ...rootArr.map(x=>x[1].size));
+  const dupGroups = S.dupGroups.length;
+  const dupRedundant = S.dupGroups.reduce((n,g)=>n+Math.max(0,g.length-1),0);
+  const dupBytes = S.dupGroups.reduce((n,g)=>{
+    const sorted=g.slice().sort((a,b)=>(b.size||0)-(a.size||0));
+    return n + sorted.slice(1).reduce((s,p)=>s+(p.size||0),0);
+  },0);
+  const simGroups = S.simGroups.length;
+  const trashSize = S.trashed.reduce((n,t)=>n+(t.size||0),0);
+
   let html=`<div class="stats-wrap">
     <div class="stat-hero">
       <div class="stat-box"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="15" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 17l-6-6-9 9"/></svg></div><div class="num">${total}</div><div class="lab">照片总数</div></div>
@@ -1003,6 +1233,23 @@ function renderStats() {
       <div class="stat-box"><div class="ic">${ico.heart}</div><div class="num">${favs}</div><div class="lab">收藏照片</div></div>
       <div class="stat-box"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div><div class="num">${totalDays}</div><div class="lab">记录天数</div></div>
       <div class="stat-box"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.5l5 2.5-5 2.5z" fill="currentColor" stroke="none"/></svg></div><div class="num">${vids}</div><div class="lab">视频</div></div>
+    </div>
+    <div class="stat-split">
+      <div class="stat-panel"><h4>🧭 拍摄日期来源 <span style="font-size:11px;color:var(--sub);font-weight:600">真实日期覆盖 ${realPct}%</span></h4>
+        ${srcArr.map(([k,n])=>`<div class="bar-row"><div class="bl">${SRC_LABEL[k]||k}</div><div class="bt"><div class="bf" style="width:${n/maxSrc*100}%"></div></div><div class="bv">${n} 张 · ${total?Math.round(n/total*100):0}%</div></div>`).join('')}
+        <div class="stat-hint">EXIF / 文件名 / 视频元数据计入真实拍摄日期，文件系统时间只作兜底。</div>
+      </div>
+      <div class="stat-panel"><h4>📂 来源文件夹占用（前 8）</h4>
+        ${rootArr.map(([r,o])=>`<div class="bar-row"><div class="bl" title="${esc(r)}">${esc(lastDirName(r))}</div><div class="bt"><div class="bf" style="width:${o.size/maxRootSize*100}%"></div></div><div class="bv">${fmtSize(o.size)} · ${o.n} 张</div></div>`).join('')||'<p style="color:var(--sub);font-size:12px">暂无数据</p>'}
+      </div>
+    </div>
+    <div class="stat-panel"><h4>🧹 整理空间</h4>
+      <div class="stat-summary">
+        <div class="mini"><div class="n">${dupGroups}</div><div class="l">组完全相同</div></div>
+        <div class="mini"><div class="n">${dupRedundant}</div><div class="l">张重复可清理</div></div>
+        <div class="mini"><div class="n">${fmtSize(dupBytes)}</div><div class="l">重复占用空间</div></div>
+      </div>
+      <div class="stat-hint">另有 ${simGroups} 组相似照片待确认；回收站 ${S.trashed.length} 项，占用 ${fmtSize(trashSize)}。清理重复项前仍会逐字节校验，防止误删。</div>
     </div>
     <div class="stat-panel"><h4>📁 格式分布</h4>${extArr.map(([e,n])=>`<div class="bar-row"><div class="bl">${e}</div><div class="bt"><div class="bf" style="width:${n/maxExt*100}%"></div></div><div class="bv">${n} 张</div></div>`).join('')||'<p style="color:var(--sub);font-size:12px">暂无数据</p>'}</div>
     <div class="stat-panel"><h4>📅 年份分布</h4>${yearArr.map(([y,n])=>`<div class="bar-row"><div class="bl">${y}</div><div class="bt"><div class="bf" style="width:${n/maxYear*100}%"></div></div><div class="bv">${n} 张</div></div>`).join('')||'<p style="color:var(--sub);font-size:12px">暂无数据</p>'}</div>
@@ -1527,6 +1774,23 @@ function bindGlobal() {
     clearTimeout(searchTimer);
     searchTimer=setTimeout(()=>{ if(S.keyword!==v.trim()){S.keyword=v.trim();render();} },140);
   };
+
+  // 高级筛选面板
+  const fb = $('#btnFilter'), fp = $('#filterPanel');
+  if (fb) fb.onclick = toggleFilterPanel;
+  if ($('#filterClose')) $('#filterClose').onclick = closeFilterPanel;
+  if ($('#filterApply')) $('#filterApply').onclick = () => {
+    readFilterPanel(); closeFilterPanel(); render();
+    toast(hasActiveFilters() ? '筛选已应用' : '已显示全部照片');
+  };
+  if ($('#filterReset')) $('#filterReset').onclick = resetAllFilters;
+  if (fp) {
+    const onDown = (e) => {
+      if (!fp.contains(e.target) && fb && !fb.contains(e.target)) closeFilterPanel();
+    };
+    fp._onDocDown = onDown;
+    setTimeout(() => document.addEventListener('mousedown', onDown), 0);
+  }
 
   // viewer 控件
   $('#vClose').onclick=closeViewer;

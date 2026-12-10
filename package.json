@@ -1,7 +1,7 @@
 {
   "name": "jiuye-album",
-  "version": "1.9.0",
-  "description": "九爷相册管理 - 功能增强：回收站批量恢复、时间轴年份快跳、指纹重联收藏/相册/标签、收藏交互优化",
+  "version": "1.9.1",
+  "description": "九爷相册管理 - 功能增强：高级筛选与快捷搜索语法、日期来源与文件夹占用统计、整理空间分析",
   "main": "main.js",
   "author": "九爷",
   "license": "UNLICENSED",

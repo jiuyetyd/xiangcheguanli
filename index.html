@@ -84,8 +84,12 @@
       </button>
       <div class="search" id="searchBox">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
-        <input type="text" id="searchInput" placeholder="搜索照片名称...">
+        <input type="text" id="searchInput" placeholder="搜索名称 / 文件夹 / folder:2023 tag:家人 src:exif">
       </div>
+      <button class="icon-btn filter-btn" id="btnFilter" title="高级筛选">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+        <i id="filterDot"></i>
+      </button>
       <div class="sort-box" id="sortBox">
         <select id="sortSelect" title="排序方式">
           <option value="date-desc">最新优先</option>
@@ -107,6 +111,54 @@
         <button data-mode="big" title="大图">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-6-6-9 9"/></svg>大图
         </button>
+      </div>
+    </div>
+
+    <!-- 高级筛选面板 -->
+    <div class="filter-panel" id="filterPanel">
+      <div class="fp-head">
+        <h4>高级筛选</h4>
+        <button id="filterClose" title="关闭">✕</button>
+      </div>
+      <div class="filter-grid">
+        <label>文件类型
+          <select id="fType">
+            <option value="all">全部</option>
+            <option value="photo">仅照片</option>
+            <option value="video">仅视频</option>
+          </select>
+        </label>
+        <label>收藏状态
+          <select id="fFav">
+            <option value="all">全部</option>
+            <option value="yes">已收藏</option>
+            <option value="no">未收藏</option>
+          </select>
+        </label>
+        <label>拍摄日期来源
+          <select id="fSrc">
+            <option value="all">全部来源</option>
+            <option value="exif">EXIF 拍摄时间</option>
+            <option value="filename">文件名识别</option>
+            <option value="media">视频元数据</option>
+            <option value="fs">文件系统时间</option>
+          </select>
+        </label>
+        <label>标签
+          <select id="fTag"><option value="all">全部标签</option></select>
+        </label>
+        <label>来源文件夹
+          <select id="fFolder"><option value="all">全部文件夹</option></select>
+        </label>
+        <div class="filter-dates">
+          <label>开始日期<input type="date" id="fFrom"></label>
+          <label>结束日期<input type="date" id="fTo"></label>
+        </div>
+      </div>
+      <div class="filter-tip">搜索框也支持快捷语法：<code>folder:2023</code> <code>tag:家人</code> <code>src:filename</code> <code>date:2022-02</code></div>
+      <div class="filter-acts">
+        <button id="filterReset">重置筛选</button>
+        <button class="primary" id="filterApply">查看结果</button>
       </div>
     </div>
 
@@ -241,7 +293,7 @@
       <div class="poem-line">世间无我这般人</div>
     </div>
     <div class="about-sig">— 九爷出品 —</div>
-    <div class="about-ver" id="aboutVer">九爷相册管理 · 版本 1.9.0</div>
+    <div class="about-ver" id="aboutVer">九爷相册管理 · 版本 1.9.1</div>
   </div>
 </div>
 
