@@ -1,7 +1,7 @@
 {
   "name": "jiuye-album",
-  "version": "1.8.10",
-  "description": "九爷相册管理 - 日期识别再扩：QQ空间导出「日期+序号」与裸13位毫秒戳（微信系视频/图片）",
+  "version": "1.9.0",
+  "description": "九爷相册管理 - 功能增强：回收站批量恢复、时间轴年份快跳、指纹重联收藏/相册/标签、收藏交互优化",
   "main": "main.js",
   "author": "九爷",
   "license": "UNLICENSED",

@@ -253,11 +253,14 @@ async function run(mode, opts = {}) {
 
     /* ---------- 移除已消失的文件（仅同步模式） ---------- */
     let removed = 0;
+    /* v1.9.0 指纹重联：记录被移除条目的指纹与路径，主进程用它把收藏/相册/标签
+       迁移到移动/重命名后的新条目上（id 是 md5(路径)，路径一变 id 就变） */
+    const movedOut = [];
     if (mode === 'sync') {
       for (const [id, p] of next) {
         if (seen.has(id)) continue;
         const inScope = roots.some(r => underRoot(p.path || '', r));
-        if (inScope) { next.delete(id); removed++; }
+        if (inScope) { movedOut.push({ id, hash: p.hash || '', path: p.path || '' }); next.delete(id); removed++; }
       }
     }
 
@@ -269,7 +272,7 @@ async function run(mode, opts = {}) {
     emit(true);
 
     const ms = Date.now() - job.startedAt;
-    return finish({ mode, added, updated, removed, same, dateRefreshed, total: next.size, ms, cancelled: false });
+    return finish({ mode, added, updated, removed, same, dateRefreshed, total: next.size, ms, cancelled: false, movedOut });
   } catch (e) {
     return finish({ mode, error: String(e && e.message || e), cancelled: false });
   } finally {

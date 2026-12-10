@@ -296,6 +296,7 @@ function currentPhotos() {
 
 /* ============ 渲染入口 ============ */
 function render() {
+  hideYearNav();   // 年份快跳只在时间轴浏览页显示，renderBrowse 会按需重建
   updateBadges();
   const titles = {
     all:['全部照片',`${S.photos.length} 张照片`], favorite:['我的收藏',`${S.photos.filter(p=>p.favorite).length} 张收藏`],
@@ -390,7 +391,7 @@ function renderBrowse() {
   if (S.mode === 'timeline') {
     const groups = groupByDate(list);
     for (const [date, items] of groups) {
-      html += `<div class="group"><div class="group-head"><h3>${date}</h3><span>${items.length} 张</span></div><div class="grid">`;
+      html += `<div class="group" data-date="${date}"><div class="group-head"><h3>${date}</h3><span>${items.length} 张</span></div><div class="grid">`;
       html += items.map(p => thumbCard(p)).join('');
       html += `</div></div>`;
     }
@@ -408,7 +409,55 @@ function renderBrowse() {
   if (S.selectMode) html += batchBarHTML();
   content.innerHTML = html;
   bindBrowse();
+  // 时间轴：右侧年份快跳导航（≥2 个年份才显示）
+  if (S.mode === 'timeline') bindYearNav(groupByDate(list));
 }
+
+/* ============ 时间轴年份快跳导航 ============ */
+let _yearScrollHandler = null, _yearScrollTimer = null;
+function bindYearNav(groups) {
+  let nav = $('#yearNav');
+  if (!nav) { nav = document.createElement('div'); nav.id = 'yearNav'; document.body.appendChild(nav); }
+  const years = [];
+  for (const [date] of groups) { const y = date.slice(0, 4); if (!years.includes(y)) years.push(y); }
+  if (years.length < 2) { nav.style.display = 'none'; return; }
+  nav.innerHTML = years.map(y => `<span data-year="${y}">${y}</span>`).join('');
+  nav.style.display = 'flex';
+  nav.querySelectorAll('span').forEach(el => el.onclick = () => {
+    // 即时定位：全局 html{scroll-behavior:smooth} 会让 scrollTop 赋值也走平滑动画，
+    // 长距离跳转动画慢且会被后续校正打断，这里临时切 auto 保证一次到位
+    const go = () => {
+      const grp = content.querySelector(`.group[data-date^="${el.dataset.year}"]`);
+      if (!grp) return;
+      const cTop = content.getBoundingClientRect().top;
+      const prev = content.style.scrollBehavior;
+      content.style.scrollBehavior = 'auto';
+      content.scrollTop += grp.getBoundingClientRect().top - cTop - 24;
+      content.style.scrollBehavior = prev;
+    };
+    go(); setTimeout(go, 350);
+  });
+  // content 滚动时高亮当前年份（节流 120ms）
+  if (!_yearScrollHandler) {
+    _yearScrollHandler = () => {
+      clearTimeout(_yearScrollTimer);
+      _yearScrollTimer = setTimeout(() => {
+        const nv = $('#yearNav');
+        if (!nv || nv.style.display === 'none') return;
+        let cur = '';
+        const topLimit = content.getBoundingClientRect().top + 90;
+        for (const g of content.querySelectorAll('.group[data-date]')) {
+          if (g.getBoundingClientRect().top <= topLimit) cur = g.dataset.date.slice(0, 4);
+          else break;
+        }
+        nv.querySelectorAll('span').forEach(s => s.classList.toggle('on', s.dataset.year === cur));
+      }, 120);
+    };
+    content.addEventListener('scroll', _yearScrollHandler, { passive: true });
+  }
+  _yearScrollHandler();
+}
+function hideYearNav() { const n = $('#yearNav'); if (n) n.style.display = 'none'; }
 function thumbCard(p) {
   const tagDots = (p.tags||[]).map(id=>tagById(id)).filter(Boolean).slice(0,3)
     .map(t=>`<i class="tdot" style="background:${t.color}" title="${esc(t.name)}"></i>`).join('');
@@ -418,7 +467,7 @@ function thumbCard(p) {
     : thumbHTML(p);
   return `<div class="thumb ${S.selected.has(p.id)?'sel':''}" data-id="${p.id}" data-open="${p.id}">
     ${media}<div class="check">✓</div>
-    ${p.favorite ? `<span class="fav">${ico.heart}</span>` : ''}
+    ${p.favorite ? `<span class="fav" data-fav="${p.id}" title="点击取消收藏">${ico.heart}</span>` : ''}
     ${tagDots ? `<span class="tdots">${tagDots}</span>` : ''}
   </div>`;
 }
@@ -439,6 +488,17 @@ function bindBrowse() {
     el.ondblclick = () => { const id=el.dataset.open; if(!S.selectMode){ const p=S.photos.find(x=>x.id===id); if(p) window.api.openImage(p.path); } };
     el.oncontextmenu = (e) => { e.preventDefault(); const id=el.dataset.open; if(!S.selectMode) enterSelectMode(id); };
   });
+  // 收藏徽标点击 = 直接切换收藏（不打开放大查看）
+  $$('.fav[data-fav]').forEach(el => el.onclick = async (e) => {
+    e.stopPropagation();
+    const p = S.photos.find(x => x.id === el.dataset.fav);
+    if (!p) return;
+    p.favorite = !p.favorite;
+    await window.api.toggleFavorite(p.id, p.favorite);
+    toast(p.favorite ? '已收藏' : '已取消收藏');
+    if (!p.favorite && S.page === 'favorite') { S.photos = S.photos.filter(x => x.id !== p.id); }
+    render();
+  });
   $$('.hero-card[data-open]').forEach(el => el.onclick = () => { if(!S.selectMode) openViewer(el.dataset.open); });
   bindBatchBar();
 }
@@ -455,11 +515,14 @@ function enterSelectMode(id){ S.selectMode=true; if(id)S.selected.add(id); rende
 function exitSelectMode(){ S.selectMode=false; S.selected.clear(); render(); }
 function batchBarHTML() {
   const n = S.selected.size;
+  // 选中项全部已收藏时，收藏按钮变成「取消收藏」
+  const selPhotos = [...S.selected].map(id => S.photos.find(x => x.id === id)).filter(Boolean);
+  const allFav = selPhotos.length > 0 && selPhotos.every(p => p.favorite);
   return `<div class="batch-bar">
     <span class="cnt">已选 <b>${n}</b> 张</span>
     <span class="exit-sel" id="btnExitSel">取消</span><span class="sp"></span>
     <span class="exit-sel" id="btnSelectAll">全选</span>
-    <button id="btnBatchFav">♡ 收藏</button>
+    <button id="btnBatchFav">${allFav ? '♥ 取消收藏' : '♡ 收藏'}</button>
     <button id="btnBatchAlbum">加入相册</button>
     <button id="btnBatchTag">贴标签</button>
     <button id="btnBatchRename">重命名</button>
@@ -472,7 +535,13 @@ function bindBatchBar() {
   const on=(s,fn)=>{const e=$(s); if(e)e.onclick=fn;};
   on('#btnExitSel', exitSelectMode);
   on('#btnSelectAll', ()=>{ const ids=currentPhotos().map(p=>p.id); if(S.selected.size===ids.length)S.selected.clear(); else ids.forEach(id=>S.selected.add(id)); render(); });
-  on('#btnBatchFav', async ()=>{ for(const id of S.selected){const p=S.photos.find(x=>x.id===id); if(p){p.favorite=true; await window.api.toggleFavorite(id,true);}} toast(`已收藏 ${S.selected.size} 张`); exitSelectMode(); });
+  on('#btnBatchFav', async ()=>{
+    const selPhotos = [...S.selected].map(id => S.photos.find(x => x.id === id)).filter(Boolean);
+    const allFav = selPhotos.length > 0 && selPhotos.every(p => p.favorite);
+    for (const p of selPhotos) { p.favorite = !allFav; await window.api.toggleFavorite(p.id, !allFav); }
+    toast(allFav ? `已取消收藏 ${selPhotos.length} 张` : `已收藏 ${selPhotos.length} 张`);
+    exitSelectMode();
+  });
   on('#btnBatchAlbum', ()=>showAlbumPicker([...S.selected]));
   on('#btnBatchTag', ()=>showTagPicker([...S.selected]));
   on('#btnBatchRename', ()=>showRenameDialog([...S.selected]));
@@ -774,31 +843,83 @@ async function startSimScan() {
 /* ============ 回收站 ============ */
 /* 回收站恢复进行中：串行处理，防连点并发（按钮 disabled + 页级标记双保险） */
 let _trashRestoring = false;
+/* v1.9.0 回收站多选（独立于浏览页的 S.selected） */
+let _trashSel = new Set();
 function renderTrash() {
-  let html=`<div class="sec-title"><h3>回收站</h3><span class="hint">${S.trashed.length} 张 · <span id="emptyTrash" style="color:#E5484D;cursor:pointer;font-weight:700">清空</span></span></div>`;
-  if(!S.trashed.length){content.innerHTML=html+`<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg></div><h3>回收站是空的</h3></div>`;return;}
-  html+=S.trashed.map(t=>`<div class="trash-item">${isVideo(t)?`<video class="vthumb" data-vsrc="${fileUrl(t.trashedPath||t.path)}" preload="metadata" muted playsinline></video>`:`<img src="${thumbSrc(t)}" loading="lazy" alt="">`}<div class="meta"><h4>${esc(t.name)}</h4><p>删除于 ${fmtDateFull(t.trashedAt)}</p></div><button data-restore="${t.id}">恢复</button><button class="del" data-delForever="${t.id}">彻底删除</button></div>`).join('');
-  content.innerHTML=html;
+  // 按删除时间倒序：最新删的排最前
+  const list = S.trashed.slice().sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
+  _trashSel = new Set([..._trashSel].filter(id => list.some(t => t.id === id)));
+  const nSel = _trashSel.size;
+  let html = `<div class="trash-toolbar">
+    <h3>回收站</h3><span class="hint">${list.length} 项${nSel ? ` · 已选 ${nSel}` : ''}</span><span class="sp"></span>
+    ${list.length ? `<span class="trash-op" id="trashSelAll">${nSel === list.length ? '取消全选' : '全选'}</span>
+      ${nSel ? `<span class="trash-op ok" id="trashRestoreSel">恢复所选</span><span class="trash-op danger" id="trashDelSel">彻底删除所选</span>` : ''}
+      <span class="trash-op ok" id="trashRestoreAll">全部恢复</span>
+      <span class="trash-op danger" id="emptyTrash">清空</span>` : ''}
+  </div>`;
+  if (!list.length) {
+    _trashSel.clear();
+    content.innerHTML = html + `<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg></div><h3>回收站是空的</h3></div>`;
+    return;
+  }
+  html += list.map(t => `<div class="trash-item ${_trashSel.has(t.id) ? 'sel' : ''}" data-tid="${t.id}">
+    <div class="tcheck">✓</div>
+    ${isVideo(t) ? `<video class="vthumb" data-vsrc="${fileUrl(t.trashedPath || t.path)}" preload="metadata" muted playsinline></video>` : `<img src="${thumbSrc(t)}" loading="lazy" alt="">`}
+    <div class="meta"><h4>${esc(t.name)}</h4><p>删除于 ${fmtDateFull(t.trashedAt)}</p></div>
+    <button data-restore="${t.id}">恢复</button><button class="del" data-delForever="${t.id}">彻底删除</button>
+  </div>`).join('');
+  content.innerHTML = html;
   bindVideoThumbs();
-  $('#emptyTrash').onclick=async()=>{if(!(await askConfirm('确定清空回收站吗？\n此操作不可恢复。')))return; await window.api.emptyTrash();S.trashed=[];render();toast('回收站已清空');};
-  $$('[data-restore]').forEach(el=>el.onclick=async()=>{
+  const restoreByIds = async (ids) => {
+    if (_trashRestoring) { toast('正在恢复，请稍候'); return; }
+    _trashRestoring = true;
+    try {
+      const res = await window.api.restorePhotos(ids);
+      if (res && res.busy) { toast('正在处理索引，请稍后再试'); return; }
+      const ok = (res.restored || []).length, fail = (res.failed || []).length;
+      toast(`已恢复 ${ok} 张${fail ? `，${fail} 张失败（原文件夹可能已改变）` : ''}`);
+      _trashSel.clear();
+      await reloadCatalog(); await loadSideData(); render();
+    } catch (e) { toast('恢复失败，原文件夹可能已改变'); }
+    finally { _trashRestoring = false; }
+  };
+  $('#trashSelAll').onclick = () => { if (_trashSel.size === list.length) _trashSel.clear(); else list.forEach(t => _trashSel.add(t.id)); render(); };
+  const rs = $('#trashRestoreSel'); if (rs) rs.onclick = () => restoreByIds([..._trashSel]);
+  const ra = $('#trashRestoreAll'); if (ra) ra.onclick = () => restoreByIds(list.map(t => t.id));
+  const ds = $('#trashDelSel'); if (ds) ds.onclick = async () => {
+    if (!(await askConfirm(`彻底删除所选 ${_trashSel.size} 项？\n此操作不可恢复。`, '彻底删除'))) return;
+    const res = await window.api.deleteForeverMany([..._trashSel]);
+    toast(`已彻底删除 ${(res.done || []).length} 项`);
+    _trashSel.clear();
+    await loadSideData(); render();
+  };
+  $('#emptyTrash').onclick = async () => { if (!(await askConfirm('确定清空回收站吗？\n此操作不可恢复。'))) return; await window.api.emptyTrash(); S.trashed = []; _trashSel.clear(); render(); toast('回收站已清空'); };
+  // 点击条目切换选中（按钮区域除外）
+  $$('.trash-item').forEach(el => el.onclick = (e) => {
+    if (e.target.closest('button')) return;
+    const id = el.dataset.tid;
+    if (_trashSel.has(id)) _trashSel.delete(id); else _trashSel.add(id);
+    el.classList.toggle('sel', _trashSel.has(id));
+    // 就地更新工具条
+    render();
+  });
+  $$('[data-restore]').forEach(el => el.onclick = async () => {
     if (_trashRestoring) { toast('正在恢复，请稍候'); return; }
     _trashRestoring = true;
     el.disabled = true; el.textContent = '恢复中…';
     try {
-      const res=await window.api.restorePhoto(el.dataset.restore);
-      if(res && res.busy){ toast('正在处理索引，请稍后再试'); return; }
-      if(res===true){ toast('已恢复'); await reloadCatalog(); }
+      const res = await window.api.restorePhoto(el.dataset.restore);
+      if (res && res.busy) { toast('正在处理索引，请稍后再试'); return; }
+      if (res === true) { toast('已恢复'); await loadSideData(); await reloadCatalog(); }
       else toast('恢复失败，原文件夹可能已改变');
     } catch (e) {
       toast('恢复失败，原文件夹可能已改变');
     } finally {
       _trashRestoring = false;
-      // 成功路径 reloadCatalog 已整页重绘；失败/异常时按钮还在页面上，恢复可点状态
       if (el.isConnected) { el.disabled = false; el.textContent = '恢复'; }
     }
   });
-  $$('[data-delForever]').forEach(el=>el.onclick=async()=>{if(!(await askConfirm('彻底删除后不可恢复，确定吗？')))return; await window.api.deleteForever(el.dataset.delForever);S.trashed=await window.api.getTrashed();render();toast('已彻底删除');});
+  $$('[data-delForever]').forEach(el => el.onclick = async () => { if (!(await askConfirm('彻底删除后不可恢复，确定吗？'))) return; await window.api.deleteForever(el.dataset.delForever); S.trashed = await window.api.getTrashed(); _trashSel.delete(el.dataset.delForever); render(); toast('已彻底删除'); });
 }
 
 /* ============ 标签页 ============ */

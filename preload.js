@@ -54,7 +54,9 @@ contextBridge.exposeInMainWorld('api', {
   trashPhotos: (photos) => ipcRenderer.invoke('trash-photos', photos),
   getTrashed: () => ipcRenderer.invoke('get-trashed'),
   restorePhoto: (id) => ipcRenderer.invoke('restore-photo', id),
+  restorePhotos: (ids) => ipcRenderer.invoke('restore-photos', ids),
   deleteForever: (id) => ipcRenderer.invoke('delete-forever', id),
+  deleteForeverMany: (ids) => ipcRenderer.invoke('delete-forever-many', ids),
   emptyTrash: () => ipcRenderer.invoke('empty-trash'),
 
   // 详情 / 编辑 / 转换 / 导出 / 重命名

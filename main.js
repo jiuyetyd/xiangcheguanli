@@ -144,8 +144,81 @@ catalog.init(app.getPath('userData'));
   }
 })();
 scanner.setEmitter((channel, payload) => {
+  // v1.9.0 指纹重联：同步发现文件被移动/重命名（旧条目消失）时，把收藏/相册/标签迁移到新条目
+  if (channel === 'scan:done' && payload && Array.isArray(payload.movedOut) && payload.movedOut.length) {
+    relinkOrphans(payload.movedOut);
+  }
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 });
+
+/* ---- v1.9.0 指纹重联 ----
+ * 照片 id 是 md5(路径)，文件一移动/重命名 id 就变，收藏/相册/标签全断线。
+ * 用 dHash 感知指纹把旧 id 关联到新条目：同 hash 候选里选路径最接近旧路径的
+ * （公共前后缀相似度——改名/移动的文件路径必然大部分吻合），
+ * 完全重复内容的照片也是同 hash，靠路径相似度区分，已被占用的候选不复用 */
+function pathSim(a, b) {
+  let p = 0; const n = Math.min(a.length, b.length);
+  while (p < n && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  return p + s;
+}
+function relinkOrphans(movedOut) {
+  try {
+    const byId = new Map(movedOut.map(m => [m.id, m]));
+    let relinked = 0;
+    const used = new Set();
+    const findReplacement = (oldId) => {
+      const m = byId.get(oldId);
+      if (!m || !m.hash) return null;
+      let best = null, bestScore = -1;
+      for (const c of catalog.list()) {
+        if (c.hash !== m.hash || used.has(c.id)) continue;
+        const score = pathSim(m.path || '', c.path || '');
+        if (score > bestScore) { best = c; bestScore = score; }
+      }
+      return best;
+    };
+    // 收藏：孤儿 id 换成重联到的 id
+    if (state.favorites.some(id => !catalog.get(id))) {
+      const nextFav = [];
+      for (const id of state.favorites) {
+        if (catalog.get(id)) { nextFav.push(id); continue; }
+        const rep = findReplacement(id);
+        if (rep) { nextFav.push(rep.id); used.add(rep.id); relinked++; }
+      }
+      state.favorites = [...new Set(nextFav)];
+    }
+    // 相册条目：同样替换（找不到保留原 id，文件将来回来还能接上）
+    for (const a of state.albums) {
+      const items = a.items || [];
+      if (!items.some(id => !catalog.get(id))) continue;
+      const nextItems = [];
+      for (const id of items) {
+        if (catalog.get(id)) { nextItems.push(id); continue; }
+        const rep = findReplacement(id);
+        if (rep) { nextItems.push(rep.id); used.add(rep.id); relinked++; }
+        else nextItems.push(id);
+      }
+      a.items = [...new Set(nextItems)];
+    }
+    // 照片标签：key 是照片 id，重联后把标签搬到新 id 名下
+    for (const pid of Object.keys(state.photoTags)) {
+      if (catalog.get(pid) || !state.photoTags[pid] || !state.photoTags[pid].length) continue;
+      const rep = findReplacement(pid);
+      if (rep && !state.photoTags[rep.id]) {
+        state.photoTags[rep.id] = state.photoTags[pid];
+        used.add(rep.id); relinked++;
+        delete state.photoTags[pid];
+      }
+    }
+    if (relinked > 0) {
+      saveState();
+      console.log(`[relink] 已按指纹重联 ${relinked} 条收藏/相册/标签`);
+      if (win && !win.isDestroyed()) win.webContents.send('relink:done', { count: relinked });
+    }
+  } catch (e) { console.error('relinkOrphans error', e); }
+}
 
 /* ---- 相似扫描：进度上报 + 感知哈希 ph 批量回写 catalog ---- */
 let simSinkQueue = [];
@@ -705,6 +778,55 @@ ipcMain.handle('trash-photos', async (event, photos) => {
 });
 
 ipcMain.handle('get-trashed', async () => state.trashed);
+
+// 批量恢复：内部循环，最后统一刷新一次索引（v1.9.0）
+ipcMain.handle('restore-photos', async (event, ids) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, restored: [], failed: [] };
+  const restored = [];
+  const failed = [];
+  for (const id of (ids || [])) {
+    const t = state.trashed.find(x => x.id === id);
+    if (!t) { failed.push({ id, name: '?', reason: '记录不存在' }); continue; }
+    try {
+      if (fs.existsSync(t.trashedPath)) {
+        try {
+          await fsp.rename(t.trashedPath, t.originalPath);
+        } catch (err) {
+          if (err.code === 'EXDEV' || err.code === 'EPERM' || err.code === 'EINVAL') {
+            await fsp.copyFile(t.trashedPath, t.originalPath);
+            try { fs.rmSync(t.trashedPath, { force: true }); } catch (e) {}
+          } else {
+            throw err;
+          }
+        }
+      }
+      state.trashed = state.trashed.filter(x => x.id !== id);
+      catalog.upsert({
+        id: t.id, path: t.originalPath, name: t.name, size: t.size, mtime: t.mtime,
+        date: t.date, width: t.width, height: t.height, hash: t.hash, root: t.root,
+        kind: t.kind, dur: t.dur || 0,
+        dateSrc: t.dateSrc, dateVer: t.dateVer || 0,
+      });
+      restored.push(id);
+    } catch (e) { failed.push({ id, name: t.name, reason: String(e && e.message || e) }); }
+  }
+  if (restored.length) { catalog.flush(); refreshPhotoIndex(); saveState(); }
+  return { restored, failed };
+});
+
+// 批量彻底删除（v1.9.0）
+ipcMain.handle('delete-forever-many', async (event, ids) => {
+  const done = [];
+  for (const id of (ids || [])) {
+    const t = state.trashed.find(x => x.id === id);
+    if (!t) continue;
+    try { if (fs.existsSync(t.trashedPath)) await fsp.unlink(t.trashedPath); } catch (e) {}
+    state.trashed = state.trashed.filter(x => x.id !== id);
+    done.push(id);
+  }
+  if (done.length) saveState();
+  return { done };
+});
 
 ipcMain.handle('restore-photo', async (event, id) => {
   if (scanner.isBusy() || simscan.isBusy()) return { busy: true };

@@ -726,3 +726,29 @@ body.theme-dark .sim-guide{background:var(--card)}
 /* 深色主题适配 */
 body.theme-dark .thumb .vthumb{background:#1a222c}
 body.theme-dark .trash-item .vthumb{background:#2A3642}
+
+/* ============ v1.9.0 功能增强 ============ */
+/* 时间轴右侧年份快跳导航（全部用主题变量，深色主题自动适配） */
+#yearNav{position:fixed;right:12px;top:50%;transform:translateY(-50%);z-index:30;
+  display:none;flex-direction:column;gap:1px;background:var(--card);border:1px solid var(--line);
+  border-radius:12px;padding:7px 5px;box-shadow:var(--shadow)}
+#yearNav span{font-size:10.5px;font-weight:700;color:var(--sub);padding:3px 9px;border-radius:7px;
+  cursor:pointer;text-align:center;user-select:none;font-variant-numeric:tabular-nums;transition:.12s}
+#yearNav span:hover{background:var(--soft);color:var(--ink)}
+#yearNav span.on{background:var(--teal);color:#fff}
+/* 回收站工具条 + 多选 */
+.trash-toolbar{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.trash-toolbar h3{font-size:16px;font-weight:800;margin:0}
+.trash-toolbar .hint{font-size:12px;color:var(--sub)}
+.trash-toolbar .sp{flex:1}
+.trash-op{font-size:12.5px;font-weight:700;cursor:pointer;color:var(--teal-d);user-select:none}
+.trash-op:hover{text-decoration:underline}
+.trash-op.danger{color:#E5484D}
+.trash-item{position:relative;cursor:pointer;transition:box-shadow .12s,transform .12s}
+.trash-item .tcheck{position:absolute;top:8px;left:8px;width:20px;height:20px;border-radius:50%;
+  border:2px solid #c3ccd4;background:rgba(255,255,255,.9);color:transparent;font-size:11px;
+  display:flex;align-items:center;justify-content:center;z-index:3;transition:.12s;pointer-events:none}
+.trash-item.sel{box-shadow:0 0 0 2.5px var(--teal);border-radius:10px}
+.trash-item.sel .tcheck{background:var(--teal);border-color:var(--teal);color:#fff}
+body.theme-dark .trash-item .tcheck{background:rgba(30,40,52,.9);border-color:#5a6a7a}
+body.theme-dark .trash-item.sel .tcheck{background:var(--teal);border-color:var(--teal);color:#fff}
