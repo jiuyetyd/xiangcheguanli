@@ -501,7 +501,7 @@ async function addFileToCatalog(fp) {
   catalog.upsert({
     id, path: fp, name: path.basename(fp), size: st.size, mtime: st.mtimeMs,
     date: shot ? shot.ms : (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs),
-    dateSrc: shot ? shot.src : 'fs', dateVer: 3,
+    dateSrc: shot ? shot.src : 'fs', dateVer: 4,
     width: meta.width, height: meta.height, hash: meta.hash, root,
     dur: isVideo ? (meta.dur || 0) : 0,
   });
@@ -867,7 +867,7 @@ ipcMain.handle('batch-rename', async (event, items) => {
         const shot = await computeShotDate(dest, isVideo);
         catalog.upsert({
           ...cp, id: newId, path: dest, name: path.basename(dest),
-          ...(shot ? { date: shot.ms, dateSrc: shot.src, dateVer: 3 } : {}),
+          ...(shot ? { date: shot.ms, dateSrc: shot.src, dateVer: 4 } : {}),
         });
       }
       map.push({ oldPath: it.path, newPath: dest, newName: path.basename(dest), oldId, newId });

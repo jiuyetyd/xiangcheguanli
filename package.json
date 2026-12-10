@@ -1,7 +1,7 @@
 {
   "name": "jiuye-album",
-  "version": "1.8.8",
-  "description": "九爷相册管理 - 文件名日期识别扩充：全下划线时间/全角数字/空格分隔14位/微信导出毫秒戳/「号」后缀",
+  "version": "1.8.9",
+  "description": "九爷相册管理 - 紧凑日期支持毫秒尾巴：YP20130425142054700 这类 17 位命名可识别",
   "main": "main.js",
   "author": "九爷",
   "license": "UNLICENSED",
