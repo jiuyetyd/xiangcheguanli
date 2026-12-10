@@ -288,15 +288,18 @@ function mkDate(y, mo, d, h, mi, s) {
   return dt.getTime();
 }
 
-/* 带分隔日期：2022-02-12 / 2022_2_12 / 2022年2月12日 / 2022.02.12，可带时间 19-54-03 / 19:54 / 10时30分 */
-const FILENAME_YMDS = /(\d{4})[-_.年\/](\d{1,2})[-_.月\/](\d{1,2})日?(?:[^0-9]{1,4}(\d{1,2})[:：时.-](\d{1,2})(?:[:：分.-](\d{1,2}))?)?/;
-/* 紧凑日期：20220212 / IMG_20220304_123456 / WX20220212-103059 / 20220212103059 */
-const FILENAME_COMPACT = /(?:^|[^0-9])(\d{4})(\d{2})(\d{2})(?:[_.T-]?(\d{2})(\d{2})(\d{2}))?(?![0-9])/;
+/* 带分隔日期：2022-02-12 / 2022_2_12 / 2022年2月12日 / 2022.02.12，可带时间 19-54-03 / 19:54 / 10_30_59 / 10时30分 */
+const FILENAME_YMDS = /(\d{4})[-_.年\/](\d{1,2})[-_.月\/](\d{1,2})日?号?(?:[^0-9]{1,4}(\d{1,2})[:：时._-](\d{1,2})(?:[:：分._-](\d{1,2}))?)?/;
+/* 紧凑日期：20220212 / IMG_20220304_123456 / WX20220212-103059 / 20220212103059（日期与时间间可空格） */
+const FILENAME_COMPACT = /(?:^|[^0-9])(\d{4})(\d{2})(\d{2})(?:[_.T\- ]?(\d{2})(\d{2})(\d{2}))?(?![0-9])/;
+/* 微信导出图的毫秒时间戳命名：mmexport1644644400000.jpg（值域限 2000~2038，避免撞订单号） */
+const FILENAME_MSTS = /(?:mmexport|微信导出)[_-]?(\d{13})(?![0-9])/i;
 
 /** 从文件名解析拍摄日期，毫秒；识别不了返回 0 */
 function parseFilenameDate(name) {
   if (!name) return 0;
-  const stem = String(name).replace(/\.[^.]+$/, '');
+  // 全角数字归一化（２０２２ → 2022），兼容部分 APP 的全角命名
+  const stem = String(name).replace(/\.[^.]+$/, '').replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
   let m = FILENAME_YMDS.exec(stem);
   if (m) {
     const ms = mkDate(m[1], m[2], m[3], m[4], m[5], m[6]);
@@ -306,6 +309,11 @@ function parseFilenameDate(name) {
   if (m) {
     const ms = mkDate(m[1], m[2], m[3], m[4], m[5], m[6]);
     if (ms) return ms;
+  }
+  m = FILENAME_MSTS.exec(stem);
+  if (m) {
+    const ms = +m[1];
+    if (ms >= Date.UTC(2000, 0, 1) && ms <= Date.UTC(2038, 0, 1)) return ms;
   }
   return 0;
 }

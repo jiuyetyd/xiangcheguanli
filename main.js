@@ -382,8 +382,8 @@ app.whenReady().then(() => {
   registerThumbProtocol();
   buildChineseMenu();
   createWindow();
-  /* 升级到拍摄日期识别（v1.8.7）后，老索引的日期是文件落盘时间。
-     检测到旧版本条目就自动同步一次补算拍摄日期（EXIF/文件名/视频头），一次性动作 */
+  /* 拍摄日期算法升级（v3：扩充文件名命名识别）后，老索引自动同步一次补算。
+     检测到旧版本条目就自动跑，一次性动作 */
   setTimeout(() => {
     try {
       if (scanner.isBusy() || simscan.isBusy()) return;
@@ -501,7 +501,7 @@ async function addFileToCatalog(fp) {
   catalog.upsert({
     id, path: fp, name: path.basename(fp), size: st.size, mtime: st.mtimeMs,
     date: shot ? shot.ms : (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs),
-    dateSrc: shot ? shot.src : 'fs', dateVer: 2,
+    dateSrc: shot ? shot.src : 'fs', dateVer: 3,
     width: meta.width, height: meta.height, hash: meta.hash, root,
     dur: isVideo ? (meta.dur || 0) : 0,
   });
@@ -867,7 +867,7 @@ ipcMain.handle('batch-rename', async (event, items) => {
         const shot = await computeShotDate(dest, isVideo);
         catalog.upsert({
           ...cp, id: newId, path: dest, name: path.basename(dest),
-          ...(shot ? { date: shot.ms, dateSrc: shot.src, dateVer: 2 } : {}),
+          ...(shot ? { date: shot.ms, dateSrc: shot.src, dateVer: 3 } : {}),
         });
       }
       map.push({ oldPath: it.path, newPath: dest, newName: path.basename(dest), oldId, newId });

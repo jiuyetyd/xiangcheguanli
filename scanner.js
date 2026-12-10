@@ -13,8 +13,9 @@ const { indexFile, computeShotDate, VIDEO_EXT } = require('./imgmeta');
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
 const ALL_EXT = new Set([...IMG_EXT, ...VIDEO_EXT]);   // 图片 + 视频，同入扫描白名单
 /* 拍摄日期算法版本：老索引条目 dateVer 小于它时，同步会增量重算拍摄日期
- * （EXIF → 文件名 → 视频头），不用重读文件指纹（v1.8.7 起） */
-const DATE_VER = 2;
+ * （EXIF → 文件名 → 视频头），不用重读文件指纹。v2=初版识别；v3=扩充命名
+ * （全下划线时间/全角数字/空格分隔14位/微信导出毫秒戳/「号」后缀） */
+const DATE_VER = 3;
 const MAX_DEPTH = 8;
 const WALK_CONCURRENCY = 8;
 const STAT_CONCURRENCY = 24;
