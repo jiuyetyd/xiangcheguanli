@@ -166,6 +166,7 @@ function bindScanEvents() {
       const parts = [];
       if (p.added) parts.push(`新增 ${p.added}`);
       if (p.updated) parts.push(`更新 ${p.updated}`);
+      if (p.dateRefreshed) parts.push(`拍摄日期修正 ${p.dateRefreshed}`);
       if (p.removed) parts.push(`移除 ${p.removed}`);
       toast(parts.length ? `同步完成：${parts.join(' · ')}` : '已是最新，没有变化');
     }
@@ -1230,8 +1231,10 @@ async function openDetail(p) {
     ['文件大小',fmtSize(d.size)],
   ];
   if (isVideo(p)) rows.push(['时长',fmtDur(p.dur||0)]);
+  const SRC_TXT={exif:'EXIF 拍摄时间',filename:'文件名识别',media:'视频元数据',fs:'文件系统时间'};
   rows.push(
-    ['拍摄时间',d.exif?.dateTaken||d.exif?.dateTime||fmtDateFull(p.date)],
+    ['拍摄时间',fmtDateFull(p.date)],
+    ['日期来源',SRC_TXT[p.dateSrc]||'—'],
     ['相机',[d.exif?.make,d.exif?.model].filter(Boolean).join(' ')||'—'],
     ['创建时间',fmtDateFull(d.created)],['修改时间',fmtDateFull(d.modified)],
     ['所在文件夹',d.path.substring(0,Math.max(d.path.lastIndexOf('\\'),d.path.lastIndexOf('/')))],

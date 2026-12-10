@@ -8,10 +8,13 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const catalog = require('./catalog');
-const { indexFile, VIDEO_EXT } = require('./imgmeta');
+const { indexFile, computeShotDate, VIDEO_EXT } = require('./imgmeta');
 
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
 const ALL_EXT = new Set([...IMG_EXT, ...VIDEO_EXT]);   // 图片 + 视频，同入扫描白名单
+/* 拍摄日期算法版本：老索引条目 dateVer 小于它时，同步会增量重算拍摄日期
+ * （EXIF → 文件名 → 视频头），不用重读文件指纹（v1.8.7 起） */
+const DATE_VER = 2;
 const MAX_DEPTH = 8;
 const WALK_CONCURRENCY = 8;
 const STAT_CONCURRENCY = 24;
@@ -174,6 +177,7 @@ async function run(mode, opts = {}) {
     const next = fullRebuild ? new Map() : new Map(catalog.map());
     const seen = new Set();
     const needFill = [];
+    const dateRefresh = [];   // 文件没变但拍摄日期算法升级过：只重算日期，不重读指纹
     let same = 0;
     const scannedRoots = mode === 'add' ? (opts.folders || []).map(norm) : roots;
 
@@ -185,8 +189,12 @@ async function run(mode, opts = {}) {
       seen.add(id);
       const prev = next.get(id);
       if (!fullRebuild && prev && prev.size === st.size && Math.abs((prev.mtime || 0) - st.mtimeMs) < 1.5) {
-        same++;
-        if (prev.root !== rootOf(fp, roots)) prev.root = rootOf(fp, roots);
+        if ((prev.dateVer || 0) >= DATE_VER) {
+          same++;
+          if (prev.root !== rootOf(fp, roots)) prev.root = rootOf(fp, roots);
+          return;
+        }
+        dateRefresh.push({ id, fp });
         return;
       }
       needFill.push({ id, fp, st });
@@ -201,13 +209,17 @@ async function run(mode, opts = {}) {
       const had = next.has(item.id);
       // 视频条目带 kind:'video' + dur（秒）；照片不写 kind，向后兼容：无 kind 视为照片
       const isVideo = VIDEO_EXT.has(path.extname(item.fp).toLowerCase());
+      // 拍摄日期：EXIF → 文件名日期 → 视频容器创建时间；都没有才用文件系统时间（常是转存时间，不可靠）
+      const shot = await computeShotDate(item.fp, isVideo);
       const entry = {
         id: item.id,
         path: item.fp,
         name: path.basename(item.fp),
         size: item.st.size,
         mtime: item.st.mtimeMs,
-        date: item.st.birthtimeMs > 0 ? item.st.birthtimeMs : item.st.mtimeMs,
+        date: shot ? shot.ms : (item.st.birthtimeMs > 0 ? item.st.birthtimeMs : item.st.mtimeMs),
+        dateSrc: shot ? shot.src : 'fs',
+        dateVer: DATE_VER,
         width: meta.width,
         height: meta.height,
         hash: meta.hash,
@@ -219,6 +231,23 @@ async function run(mode, opts = {}) {
       if (had) updated++; else added++;
     }, (done) => { active.progress.done = done; emit(); });
     if (token.cancel) return finish({ mode, cancelled: true });
+
+    /* ---------- v1.8.7：老索引补算拍摄日期（EXIF/文件名/视频头），不重读文件指纹 ---------- */
+    let dateRefreshed = 0;
+    if (dateRefresh.length) {
+      setPhase('dates', '更新拍摄日期', dateRefresh.length);
+      await runPool(dateRefresh, FILL_CONCURRENCY, token, async (item) => {
+        const e = next.get(item.id);
+        if (!e) return;
+        const isVideo = VIDEO_EXT.has(path.extname(item.fp).toLowerCase());
+        const shot = await computeShotDate(item.fp, isVideo);
+        if (shot) { e.date = shot.ms; e.dateSrc = shot.src; }
+        else e.dateSrc = 'fs';   // 识别不出就明确标记为文件系统时间（保留原 date 值）
+        e.dateVer = DATE_VER;
+        dateRefreshed++;
+      }, (done) => { active.progress.done = done; emit(); });
+      if (token.cancel) return finish({ mode, cancelled: true });
+    }
 
     /* ---------- 移除已消失的文件（仅同步模式） ---------- */
     let removed = 0;
@@ -238,7 +267,7 @@ async function run(mode, opts = {}) {
     emit(true);
 
     const ms = Date.now() - job.startedAt;
-    return finish({ mode, added, updated, removed, same, total: next.size, ms, cancelled: false });
+    return finish({ mode, added, updated, removed, same, dateRefreshed, total: next.size, ms, cancelled: false });
   } catch (e) {
     return finish({ mode, error: String(e && e.message || e), cancelled: false });
   } finally {
@@ -253,4 +282,13 @@ function finish(summary) {
   return payload;
 }
 
-module.exports = { run, cancel, status, isBusy, setEmitter };
+/** 索引里还有多少条目的拍摄日期是旧算法算的（启动时判断要不要自动补算） */
+function staleDateCount() {
+  let n = 0;
+  for (const p of catalog.list()) {
+    if ((p.dateVer || 0) < DATE_VER) n++;
+  }
+  return n;
+}
+
+module.exports = { run, cancel, status, isBusy, setEmitter, staleDateCount };

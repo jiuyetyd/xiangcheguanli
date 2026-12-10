@@ -85,6 +85,18 @@ function parseMp4Meta(buf) {
   if (mvhd >= 0) {
     const v = buf[mvhd + 4];
     try {
+      /* creation_time：自 1904-01-01 UTC 起的秒数。手机/微信录制的视频普遍有值，
+         可作为拍摄时间（v1.8.7 起）。v0 为 4 字节 @type+8，v1 为 8 字节 @type+8 */
+      let created = 0;
+      if (v === 1) {
+        created = buf.readUInt32BE(mvhd + 8) * 4294967296 + buf.readUInt32BE(mvhd + 12);
+      } else {
+        created = buf.readUInt32BE(mvhd + 8);
+      }
+      if (created > 0) {
+        const cms = (created - 2082844800) * 1000;   // 1904 epoch → 1970 epoch（mp4 秒比 unix 秒大，要减）
+        if (cms > Date.UTC(1990, 0, 1) && cms < Date.UTC(2100, 0, 1)) out.created = cms;
+      }
       if (v === 1) {
         const timescale = buf.readUInt32BE(mvhd + 4 + 20) || 0;
         const hi = buf.readUInt32BE(mvhd + 4 + 24);
@@ -178,15 +190,10 @@ async function indexFile(fp, size) {
   return res;
 }
 
-/** EXIF 精简读取（拍摄时间/相机型号），仅解析 JPEG 的 TIFF 段 */
-function readExifLite(filePath) {
-  const fs = require('fs');
+/** 解析 JPEG 缓冲区里的 EXIF 精简信息（拍摄时间/相机型号），供同步/异步两个入口复用 */
+function parseExifLiteBuf(head, n) {
   const out = {};
   try {
-    const fd = fs.openSync(filePath, 'r');
-    const head = Buffer.alloc(256 * 1024);
-    const n = fs.readSync(fd, head, 0, head.length, 0);
-    fs.closeSync(fd);
     if (head[0] !== 0xFF || head[1] !== 0xD8) return out;
     let off = 2;
     while (off + 4 < n) {
@@ -214,7 +221,9 @@ function readExifLite(filePath) {
           else if (tag === 0x0110) out.model = str();
           else if (tag === 0x0132) out.dateTime = str();
           else if (tag === 0x0112) out.orientation = rd16(e + 8);
-          else if (tag === 0x8825) {
+          else if (tag === 0x8769) {
+            /* Exif SubIFD：DateTimeOriginal(0x9003) 在这里（原代码误用 0x8825 GPS IFD，
+               导致拍摄时间从未被真正读到，v1.8.7 修复） */
             const exifIfd = tiff + rd32(e + 8);
             const ec = rd16(exifIfd);
             for (let j = 0; j < ec && exifIfd + 2 + j * 12 + 12 <= n; j++) {
@@ -235,4 +244,127 @@ function readExifLite(filePath) {
   return out;
 }
 
-module.exports = { parseDims, parseMp4Meta, readDims, indexFile, readExifLite, VIDEO_EXT };
+/** EXIF 精简读取（拍摄时间/相机型号），仅解析 JPEG 的 TIFF 段（同步版，详情页用） */
+function readExifLite(filePath) {
+  const fs = require('fs');
+  let head = null, n = 0;
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    head = Buffer.alloc(256 * 1024);
+    n = fs.readSync(fd, head, 0, head.length, 0);
+    fs.closeSync(fd);
+  } catch (e) { return {}; }
+  return parseExifLiteBuf(head, n);
+}
+
+/** EXIF 精简读取（异步版，扫描并发池里用，不卡事件循环） */
+async function readExifLiteAsync(filePath) {
+  let fh = null;
+  try {
+    fh = await fsp.open(filePath, 'r');
+    const head = Buffer.alloc(256 * 1024);
+    const { bytesRead } = await fh.read(head, 0, head.length, 0);
+    return parseExifLiteBuf(head, bytesRead);
+  } catch (e) {
+    return {};
+  } finally {
+    if (fh) try { await fh.close(); } catch (e) {}
+  }
+}
+
+/* ============ 拍摄日期识别（v1.8.7） ============
+ * 转存/复制的文件其文件系统时间往往是落盘时间（如 006_2022-02-12_0A3F78CC.mp4
+ * 显示 2026-10-28），不能当拍摄日期。识别优先级：
+ *   照片 EXIF 拍摄时间 → 文件名日期 → 视频 mvhd 创建时间 →（调用方兜底文件时间） */
+
+/** 校验并构造日期毫秒值；不存在的日期（如 2 月 31 日）返回 0 */
+function mkDate(y, mo, d, h, mi, s) {
+  y = +y; mo = +mo; d = +d; h = +(h || 0); mi = +(mi || 0); s = +(s || 0);
+  if (y < 1970 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return 0;
+  if (h > 23 || mi > 59 || s > 59) return 0;
+  const dt = new Date(y, mo - 1, d, h, mi, s);
+  // 2 月 31 日这类日期会被 JS 顺延到下个月，反向校验拦掉
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return 0;
+  return dt.getTime();
+}
+
+/* 带分隔日期：2022-02-12 / 2022_2_12 / 2022年2月12日 / 2022.02.12，可带时间 19-54-03 / 19:54 / 10时30分 */
+const FILENAME_YMDS = /(\d{4})[-_.年\/](\d{1,2})[-_.月\/](\d{1,2})日?(?:[^0-9]{1,4}(\d{1,2})[:：时.-](\d{1,2})(?:[:：分.-](\d{1,2}))?)?/;
+/* 紧凑日期：20220212 / IMG_20220304_123456 / WX20220212-103059 / 20220212103059 */
+const FILENAME_COMPACT = /(?:^|[^0-9])(\d{4})(\d{2})(\d{2})(?:[_.T-]?(\d{2})(\d{2})(\d{2}))?(?![0-9])/;
+
+/** 从文件名解析拍摄日期，毫秒；识别不了返回 0 */
+function parseFilenameDate(name) {
+  if (!name) return 0;
+  const stem = String(name).replace(/\.[^.]+$/, '');
+  let m = FILENAME_YMDS.exec(stem);
+  if (m) {
+    const ms = mkDate(m[1], m[2], m[3], m[4], m[5], m[6]);
+    if (ms) return ms;
+  }
+  m = FILENAME_COMPACT.exec(stem);
+  if (m) {
+    const ms = mkDate(m[1], m[2], m[3], m[4], m[5], m[6]);
+    if (ms) return ms;
+  }
+  return 0;
+}
+
+/** EXIF 时间串（"2022:02:12 19:54:03" 或 ISO 风格）→ 毫秒 */
+function parseExifDateStr(s) {
+  if (!s) return 0;
+  const m = /^(\d{4})[:\-/.](\d{1,2})[:\-/.](\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/.exec(String(s).trim());
+  if (m) {
+    const ms = mkDate(m[1], m[2], m[3], m[4], m[5], m[6]);
+    if (ms) return ms;
+  }
+  return parseFilenameDate(String(s));
+}
+
+/** 读视频头（必要时尾）解析 mvhd 创建时间，毫秒；解析不出返回 0 */
+async function readMp4Created(fp) {
+  let fh = null;
+  try {
+    let size = 0;
+    try { size = (await fsp.stat(fp)).size || 0; } catch (e) {}
+    const WIN = size > 1048576 ? 1048576 : 65536;   // 与 indexFile 的视频窗口策略一致
+    fh = await fsp.open(fp, 'r');
+    const head = Buffer.allocUnsafe(WIN);
+    const headRead = (await fh.read(head, 0, head.length, 0)).bytesRead;
+    let meta = parseMp4Meta(head.subarray(0, headRead));
+    if (meta.created) return meta.created;
+    if (size > WIN) {
+      const tail = Buffer.allocUnsafe(WIN);
+      const tailRead = (await fh.read(tail, 0, tail.length, size - WIN)).bytesRead;
+      meta = parseMp4Meta(tail.subarray(0, tailRead));
+      if (meta.created) return meta.created;
+    }
+  } catch (e) {
+  } finally {
+    if (fh) try { await fh.close(); } catch (e) {}
+  }
+  return 0;
+}
+
+/** 综合判定拍摄日期。返回 { ms, src: 'exif'|'filename'|'media' }；全识别不出返回 null */
+async function computeShotDate(fp, isVideo) {
+  try {
+    if (!isVideo) {
+      const ex = await readExifLiteAsync(fp);
+      const t = ex.dateTaken || ex.dateTime;
+      if (t) {
+        const ms = parseExifDateStr(t);
+        if (ms) return { ms, src: 'exif' };
+      }
+    }
+    const fn = parseFilenameDate(path.basename(fp));
+    if (fn) return { ms: fn, src: 'filename' };
+    if (isVideo) {
+      const ms = await readMp4Created(fp);
+      if (ms) return { ms, src: 'media' };
+    }
+  } catch (e) {}
+  return null;
+}
+
+module.exports = { parseDims, parseMp4Meta, readDims, indexFile, readExifLite, readExifLiteAsync, parseFilenameDate, parseExifDateStr, readMp4Created, computeShotDate, VIDEO_EXT };

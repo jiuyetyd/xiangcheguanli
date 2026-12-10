@@ -25,7 +25,7 @@ if (dataDirOverride) {
 const catalog = require('./catalog');
 const scanner = require('./scanner');
 const simscan = require('./simscan');
-const { readDims, indexFile, readExifLite } = require('./imgmeta');
+const { readDims, indexFile, readExifLite, computeShotDate, parseFilenameDate, VIDEO_EXT } = require('./imgmeta');
 
 // 全程使用简体中文（菜单、原生对话框、日期格式）
 app.commandLine.appendSwitch('lang', 'zh-CN');
@@ -382,6 +382,15 @@ app.whenReady().then(() => {
   registerThumbProtocol();
   buildChineseMenu();
   createWindow();
+  /* 升级到拍摄日期识别（v1.8.7）后，老索引的日期是文件落盘时间。
+     检测到旧版本条目就自动同步一次补算拍摄日期（EXIF/文件名/视频头），一次性动作 */
+  setTimeout(() => {
+    try {
+      if (scanner.isBusy() || simscan.isBusy()) return;
+      if (!catalog.folders().length) return;
+      if (scanner.staleDateCount() > 0) scanner.run('sync');
+    } catch (e) {}
+  }, 1200);
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('before-quit', () => { if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; flushState(); } });
@@ -485,13 +494,18 @@ async function addFileToCatalog(fp) {
   const st = await fsp.stat(fp);
   const id = crypto.createHash('md5').update(fp).digest('hex');
   const meta = await indexFile(fp, st.size);
+  const isVideo = VIDEO_EXT.has(path.extname(fp).toLowerCase());
+  const shot = await computeShotDate(fp, isVideo);
   const roots = catalog.folders();
   const root = roots.find(r => fp.startsWith(r + path.sep)) || path.dirname(fp);
   catalog.upsert({
     id, path: fp, name: path.basename(fp), size: st.size, mtime: st.mtimeMs,
-    date: st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs,
+    date: shot ? shot.ms : (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs),
+    dateSrc: shot ? shot.src : 'fs', dateVer: 2,
     width: meta.width, height: meta.height, hash: meta.hash, root,
+    dur: isVideo ? (meta.dur || 0) : 0,
   });
+  if (isVideo) catalog.get(id).kind = 'video';
   catalog.flush();
   refreshPhotoIndex();
   return id;
@@ -715,6 +729,7 @@ ipcMain.handle('restore-photo', async (event, id) => {
       id: t.id, path: t.originalPath, name: t.name, size: t.size, mtime: t.mtime,
       date: t.date, width: t.width, height: t.height, hash: t.hash, root: t.root,
       kind: t.kind, dur: t.dur || 0,   // 视频恢复时保留 kind/dur（照片上为 undefined，写盘时自然省略）
+      dateSrc: t.dateSrc, dateVer: t.dateVer || 0,   // 拍摄日期来源；旧版本条目 dateVer 缺失会在下次同步时补算
     });
     catalog.flush();
     refreshPhotoIndex();
@@ -847,7 +862,13 @@ ipcMain.handle('batch-rename', async (event, items) => {
       const cp = catalog.get(oldId);
       if (cp) {
         catalog.remove(oldId);
-        catalog.upsert({ ...cp, id: newId, path: dest, name: path.basename(dest) });
+        // 文件名变了：拍摄日期重算一遍（文件名来源的日期随改名变化，其余来源重算结果一致）
+        const isVideo = VIDEO_EXT.has(path.extname(dest).toLowerCase());
+        const shot = await computeShotDate(dest, isVideo);
+        catalog.upsert({
+          ...cp, id: newId, path: dest, name: path.basename(dest),
+          ...(shot ? { date: shot.ms, dateSrc: shot.src, dateVer: 2 } : {}),
+        });
       }
       map.push({ oldPath: it.path, newPath: dest, newName: path.basename(dest), oldId, newId });
     } catch (e) {
