@@ -14,8 +14,9 @@ const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
 const ALL_EXT = new Set([...IMG_EXT, ...VIDEO_EXT]);   // 图片 + 视频，同入扫描白名单
 /* 拍摄日期算法版本：老索引条目 dateVer 小于它时，同步会增量重算拍摄日期
  * （EXIF → 文件名 → 视频头），不用重读文件指纹。v2=初版识别；v3=扩充命名
- * （全下划线时间/全角数字/空格分隔14位/微信导出毫秒戳/「号」后缀）；v4=紧凑日期支持毫秒尾巴 */
-const DATE_VER = 4;
+ * （全下划线时间/全角数字/空格分隔14位/微信导出毫秒戳/「号」后缀）；v4=紧凑日期支持毫秒尾巴；
+ * v5=日期+1-3位序号尾巴（QQ空间导出）+ 裸13位毫秒戳（微信系，值域限2000~2027） */
+const DATE_VER = 5;
 const MAX_DEPTH = 8;
 const WALK_CONCURRENCY = 8;
 const STAT_CONCURRENCY = 24;
