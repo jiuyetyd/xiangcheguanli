@@ -72,19 +72,33 @@ let state = DEFAULT_STATE();
 function loadState() {
   try {
     if (fs.existsSync(STATE_PATH())) {
-      const raw = JSON.parse(fs.readFileSync(STATE_PATH(), 'utf-8'));
-      const d = DEFAULT_STATE();
-      state = {
-        ...d, ...raw,
-        favorites: raw.favorites || [],
-        albums: raw.albums || [],
-        trashed: raw.trashed || [],
-        folders: raw.folders || [],
-        tags: raw.tags || [],
-        photoTags: raw.photoTags || {},
-        settings: { ...d.settings, ...(raw.settings || {}) },
-        metaCache: raw.metaCache || {},
-      };
+      let raw = null;
+      try {
+        raw = JSON.parse(fs.readFileSync(STATE_PATH(), 'utf-8'));
+      } catch (e) {
+        // state.json 损坏（如写一半断电）：尝试用上次原子写留下的临时文件恢复
+        try {
+          const tmp = STATE_PATH() + '.tmp';
+          if (fs.existsSync(tmp)) {
+            raw = JSON.parse(fs.readFileSync(tmp, 'utf-8'));
+            console.warn('state.json 损坏，已从 state.json.tmp 恢复');
+          }
+        } catch (e2) {}
+      }
+      if (raw) {
+        const d = DEFAULT_STATE();
+        state = {
+          ...d, ...raw,
+          favorites: raw.favorites || [],
+          albums: raw.albums || [],
+          trashed: raw.trashed || [],
+          folders: raw.folders || [],
+          tags: raw.tags || [],
+          photoTags: raw.photoTags || {},
+          settings: { ...d.settings, ...(raw.settings || {}) },
+          metaCache: raw.metaCache || {},
+        };
+      }
     }
   } catch (e) { /* 用默认空状态 */ }
 }
@@ -101,7 +115,17 @@ function saveState() {
 function flushState() {
   try {
     fs.mkdirSync(path.dirname(STATE_PATH()), { recursive: true });
-    fs.writeFileSync(STATE_PATH(), JSON.stringify(state), 'utf-8');
+    const tmp = STATE_PATH() + '.tmp';
+    const payload = JSON.stringify(state);
+    try {
+      // 原子写：先写临时文件再改名，写一半崩溃不会损坏 state.json（参考 catalog.js 模式）
+      fs.writeFileSync(tmp, payload, 'utf-8');
+      fs.renameSync(tmp, STATE_PATH());
+    } catch (e) {
+      // Windows 目标被占用时 renameSync 会抛错：清理临时文件，降级为直接覆盖写，保证功能不中断
+      try { fs.unlinkSync(tmp); } catch (e2) {}
+      fs.writeFileSync(STATE_PATH(), payload, 'utf-8');
+    }
   } catch (e) { console.error('saveState error', e); }
 }
 loadState();

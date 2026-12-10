@@ -311,6 +311,7 @@ body{
   background:#fff;cursor:pointer;font-family:inherit;font-size:12px;font-weight:600;color:#4B5663}
 .trash-item button:hover{border-color:var(--teal);color:var(--teal-d)}
 .trash-item button.del:hover{border-color:#E5484D;color:#E5484D}
+.trash-item button:disabled{opacity:.55;cursor:default;pointer-events:none}
 
 /* ============ 大图预览 ============ */
 .viewer{position:fixed;inset:0;background:rgba(8,12,16,.96);z-index:100;display:none;
@@ -371,6 +372,15 @@ body{
   cursor:pointer;outline:none;transition:.15s;
 }
 .sort-box select:focus{border-color:var(--teal)}
+
+/* ============ 「只看照片」切换（全部照片页工具条） ============ */
+.photo-only{height:38px;padding:0 13px;border:1px solid var(--line);border-radius:10px;
+  background:#F8FAFB;font-size:12.5px;font-family:inherit;font-weight:600;color:#4B5663;
+  cursor:pointer;outline:none;transition:.15s;display:none}
+.photo-only:hover{border-color:var(--teal);color:var(--teal-d);background:var(--teal-l)}
+.photo-only.on{border-color:var(--teal);color:#fff;background:var(--teal)}
+body.theme-dark .photo-only{background:var(--soft);color:var(--chip-txt)}
+body.theme-dark .photo-only.on{background:var(--teal);color:#fff;border-color:var(--teal)}
 
 /* ============ 标签页 ============ */
 .tag-toolbar{display:flex;align-items:center;gap:10px;margin-bottom:20px;flex-wrap:wrap}
@@ -693,8 +703,8 @@ body.theme-dark .sim-guide{background:var(--card)}
 /* 网格内视频首帧缩略图：尺寸对齐 .thumb-img（.thumb 是 aspect-ratio:1 容器） */
 .thumb .vthumb{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;background:#111}
 .masonry .thumb .vthumb{height:auto;aspect-ratio:16/9}   /* 瀑布流：无 src 时给稳定占位比例 */
-/* 播放角标（右上）+ 时长（左下） */
-.vbadge{position:absolute;top:6px;right:7px;width:22px;height:22px;border-radius:50%;
+/* 播放角标（右上偏左：错开收藏♡，避免视频被收藏时重叠）+ 时长（左下） */
+.vbadge{position:absolute;top:6px;right:28px;width:22px;height:22px;border-radius:50%;
   background:rgba(0,0,0,.55);color:#fff;display:flex;align-items:center;justify-content:center;
   font-size:10px;line-height:1;pointer-events:none;box-shadow:0 1px 3px rgba(0,0,0,.35)}
 .vdur{position:absolute;bottom:5px;left:6px;background:rgba(0,0,0,.55);color:#fff;

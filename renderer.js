@@ -10,6 +10,7 @@ const S = {
   simGroups: [],
   simScanned: false, simScanning: false,
   sort: 'date-desc',
+  photoOnly: false,   // 全部照片页：只看照片（隐藏视频）
   currentAlbumId: null, currentTag: null,
   playing: false, playTimer: null,
   detailPhoto: null,
@@ -269,6 +270,10 @@ function currentPhotos() {
   let list = S.photos.slice();
   if (S.page === 'favorite') list = list.filter(p => p.favorite);
   else if (S.page === 'video') list = list.filter(p => p.kind === 'video');
+  else if (S.page === 'all') {
+    // 只看照片：过滤掉视频（不影响「视频」「收藏」页各自的过滤）
+    if (S.photoOnly) list = list.filter(p => !isVideo(p));
+  }
   else if (S.page === 'albums') list = S.currentAlbumId ? list.filter(p => (S.albums.find(a=>a.id===S.currentAlbumId)?.items||[]).includes(p.id)) : list;
   if (S.currentTag) list = list.filter(p => (p.tags||[]).includes(S.currentTag));
   if (S.keyword) {
@@ -276,10 +281,12 @@ function currentPhotos() {
     list = list.filter(p => p.name.toLowerCase().includes(k) || fmtDateFull(p.date).includes(S.keyword));
   }
   const [field, dir] = S.sort.split('-');
+  // 文件名自然排序：数字按数值比较（1.jpg、2.jpg、10.jpg），与 Windows 资源管理器习惯一致
+  const _nameCollator = new Intl.Collator('zh', { numeric: true });
   list.sort((a,b) => {
     let r = 0;
     if (field==='date') r = a.date - b.date;
-    else if (field==='name') r = a.name.localeCompare(b.name, 'zh');
+    else if (field==='name') r = _nameCollator.compare(a.name, b.name);
     else if (field==='size') r = a.size - b.size;
     return dir==='asc' ? r : -r;
   });
@@ -296,13 +303,25 @@ function render() {
     albums:['自定义相册',`${S.albums.length} 个相册`], dedup:['智能去重',`发现 ${S.dupGroups.length} 组重复`],
     trash:['回收站',`${S.trashed.length} 张待清理`], stats:['统计分析','你的照片数据一览'], settings:['设置','偏好与文件夹管理'],
   };
-  const [t, sub] = titles[S.page] || titles.all;
+  const [t, sub0] = titles[S.page] || titles.all;
+  let sub = sub0;
+  // 只看照片：计数与过滤结果一致（提示已过滤的视频数）
+  if (S.page === 'all' && S.photoOnly) {
+    const vids = S.photos.filter(p => isVideo(p)).length;
+    sub = `${S.photos.length - vids} 张照片${vids ? `（已过滤 ${vids} 个视频）` : ''}`;
+  }
   $('#pageTitle').textContent = (S.page==='tags' && S.currentTag) ? (tagById(S.currentTag)?.name || t) : t;
   $('#pageSub').textContent = sub;
   const browse = ['all','favorite','video'].includes(S.page);
   $('#searchBox').style.display = (browse || (S.page==='tags' && S.currentTag)) ? 'flex' : 'none';
   $('#modeSwitch').style.display = browse ? 'flex' : 'none';
   $('#sortBox').style.display = ['all','favorite','video'].includes(S.page) ? 'flex' : 'none';
+  // 「只看照片」切换只在全部照片页显示
+  const pbtn = $('#photoOnlyBtn');
+  if (pbtn) {
+    pbtn.style.display = S.page === 'all' ? 'inline-flex' : 'none';
+    pbtn.classList.toggle('on', S.photoOnly);
+  }
 
   if ((!S.folders.length || !S.photos.length) && !['trash','stats','settings'].includes(S.page)) { renderEmptyFolder(); return; }
   switch (S.page) {
@@ -405,6 +424,7 @@ function thumbCard(p) {
 function renderEmptyList() {
   const msg = S.page==='favorite' ? '还没有收藏的照片，浏览时点♡收藏'
     : S.page==='video' ? '还没有视频，点右上角「增量同步」把视频文件补进索引'
+    : (S.page==='all' && S.photoOnly) ? '已开启「只看照片」，当前没有可显示的照片'
     : S.currentTag ? '这个标签下还没有照片' : '没有找到匹配的照片';
   content.innerHTML = `<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg></div><h3>${msg}</h3></div>`;
 }
@@ -751,6 +771,8 @@ async function startSimScan() {
 }
 
 /* ============ 回收站 ============ */
+/* 回收站恢复进行中：串行处理，防连点并发（按钮 disabled + 页级标记双保险） */
+let _trashRestoring = false;
 function renderTrash() {
   let html=`<div class="sec-title"><h3>回收站</h3><span class="hint">${S.trashed.length} 张 · <span id="emptyTrash" style="color:#E5484D;cursor:pointer;font-weight:700">清空</span></span></div>`;
   if(!S.trashed.length){content.innerHTML=html+`<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg></div><h3>回收站是空的</h3></div>`;return;}
@@ -758,7 +780,23 @@ function renderTrash() {
   content.innerHTML=html;
   bindVideoThumbs();
   $('#emptyTrash').onclick=async()=>{if(!(await askConfirm('确定清空回收站吗？\n此操作不可恢复。')))return; await window.api.emptyTrash();S.trashed=[];render();toast('回收站已清空');};
-  $$('[data-restore]').forEach(el=>el.onclick=async()=>{const res=await window.api.restorePhoto(el.dataset.restore); if(res && res.busy){toast('正在处理索引，请稍后再试');return;} if(res===true){toast('已恢复照片');await reloadCatalog();}else toast('恢复失败，原文件夹可能已改变');});
+  $$('[data-restore]').forEach(el=>el.onclick=async()=>{
+    if (_trashRestoring) { toast('正在恢复，请稍候'); return; }
+    _trashRestoring = true;
+    el.disabled = true; el.textContent = '恢复中…';
+    try {
+      const res=await window.api.restorePhoto(el.dataset.restore);
+      if(res && res.busy){ toast('正在处理索引，请稍后再试'); return; }
+      if(res===true){ toast('已恢复'); await reloadCatalog(); }
+      else toast('恢复失败，原文件夹可能已改变');
+    } catch (e) {
+      toast('恢复失败，原文件夹可能已改变');
+    } finally {
+      _trashRestoring = false;
+      // 成功路径 reloadCatalog 已整页重绘；失败/异常时按钮还在页面上，恢复可点状态
+      if (el.isConnected) { el.disabled = false; el.textContent = '恢复'; }
+    }
+  });
   $$('[data-delForever]').forEach(el=>el.onclick=async()=>{if(!(await askConfirm('彻底删除后不可恢复，确定吗？')))return; await window.api.deleteForever(el.dataset.delForever);S.trashed=await window.api.getTrashed();render();toast('已彻底删除');});
 }
 
@@ -1357,6 +1395,8 @@ function bindGlobal() {
   };
   $('#sortSelect').value=S.sort;
   $('#sortSelect').onchange=e=>{S.sort=e.target.value;render();};
+  // 只看照片：切换后立即重绘
+  $('#photoOnlyBtn').onclick=()=>{ S.photoOnly=!S.photoOnly; render(); };
   let searchTimer=null;
   $('#searchInput').oninput=e=>{
     const v=e.target.value;
