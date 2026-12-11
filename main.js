@@ -26,6 +26,7 @@ const catalog = require('./catalog');
 const scanner = require('./scanner');
 const simscan = require('./simscan');
 const { readDims, indexFile, readExifLite, computeShotDate, parseFilenameDate, VIDEO_EXT } = require('./imgmeta');
+const classifier = require('./classifier');
 
 // 全程使用简体中文（菜单、原生对话框、日期格式）
 app.commandLine.appendSwitch('lang', 'zh-CN');
@@ -569,12 +570,15 @@ async function addFileToCatalog(fp) {
   const meta = await indexFile(fp, st.size);
   const isVideo = VIDEO_EXT.has(path.extname(fp).toLowerCase());
   const shot = await computeShotDate(fp, isVideo);
+  let cls = { cat: 'other', by: 'none' };
+  try { cls = await classifier.classify(fp, { width: meta.width, height: meta.height, kind: isVideo ? 'video' : undefined }); } catch (e) {}
   const roots = catalog.folders();
   const root = roots.find(r => fp.startsWith(r + path.sep)) || path.dirname(fp);
   catalog.upsert({
     id, path: fp, name: path.basename(fp), size: st.size, mtime: st.mtimeMs,
     date: shot ? shot.ms : (st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs),
     dateSrc: shot ? shot.src : 'fs', dateVer: 5,
+    category: cls.cat, catBy: cls.by, catVer: classifier.CAT_VER,
     width: meta.width, height: meta.height, hash: meta.hash, root,
     dur: isVideo ? (meta.dur || 0) : 0,
   });
@@ -1001,6 +1005,66 @@ ipcMain.handle('batch-rename', async (event, items) => {
   refreshPhotoIndex();
   saveState();
   return { map, failed };
+});
+
+/* ---- v1.9.2 智能分类：全库增量识别 / 手动改分类 ---- */
+let classifyJob = null;
+function classifySend(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+ipcMain.handle('classify-status', async () => ({
+  running: !!classifyJob,
+  done: classifyJob ? classifyJob.done : 0,
+  total: classifyJob ? classifyJob.total : 0,
+  pending: catalog.list().filter(p => (p.catVer || 0) < classifier.CAT_VER).length,
+}));
+ipcMain.handle('classify-cancel', async () => { if (classifyJob) classifyJob.cancel = true; return true; });
+ipcMain.handle('classify-run', async (event, opts = {}) => {
+  if (classifyJob) return { busy: true };
+  const force = !!opts.force;
+  const todo = catalog.list().filter(p => force || (p.catVer || 0) < classifier.CAT_VER);
+  const job = { cancel: false, done: 0, total: todo.length, changed: 0 };
+  classifyJob = job;
+  const started = Date.now();
+  let summary = {};
+  try {
+    for (const p of todo) {
+      if (job.cancel) break;
+      if (!fs.existsSync(p.path)) { job.done++; continue; }
+      let cls = null;
+      try { cls = await classifier.classify(p.path, { width: p.width, height: p.height, kind: p.kind }); } catch (e) {}
+      if (cls) {
+        if (p.category !== cls.cat || p.catBy !== cls.by) job.changed++;
+        p.category = cls.cat; p.catBy = cls.by;
+      } else {
+        p.category = p.category || 'other'; p.catBy = p.catBy || 'none';
+      }
+      p.catVer = classifier.CAT_VER;
+      job.done++;
+      if (job.done % 8 === 0 || job.done === todo.length) {
+        classifySend('classify:progress', { done: job.done, total: job.total });
+        await new Promise(r => setImmediate(r));   // 让出事件循环，界面进度才刷得动
+      }
+    }
+  } finally {
+    catalog.flush();
+    refreshPhotoIndex();
+    summary = {
+      done: job.done, total: job.total, changed: job.changed,
+      cancelled: job.cancel, ms: Date.now() - started,
+    };
+    classifySend('classify:done', summary);
+    classifyJob = null;
+  }
+  return { ok: true, ...summary };
+});
+ipcMain.handle('classify-set', async (event, id, cat) => {
+  const p = catalog.get(id);
+  if (!p) return { ok: false };
+  if (!classifier.KNOWN_KEYS.has(cat)) return { ok: false, error: '未知分类' };
+  p.category = cat; p.catBy = 'manual'; p.catVer = classifier.CAT_VER;
+  catalog.save(); refreshPhotoIndex();
+  return { ok: true, category: cat };
 });
 
 ipcMain.handle('get-app-info', async () => ({ version: app.getVersion() }));

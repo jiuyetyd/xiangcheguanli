@@ -10,9 +10,10 @@ const S = {
   simGroups: [],
   simScanned: false, simScanning: false,
   sort: 'date-desc',
-  filters: { type: 'all', fav: 'all', from: '', to: '', src: 'all', tag: 'all', folder: 'all' },
+  filters: { type: 'all', fav: 'all', from: '', to: '', src: 'all', cat: 'all', tag: 'all', folder: 'all' },
   photoOnly: false,   // 全部照片页：只看照片（隐藏视频）
-  currentAlbumId: null, currentTag: null,
+  currentAlbumId: null, currentTag: null, currentCategory: null,
+  classifyRunning: false, classifyDone: 0, classifyTotal: 0,
   playing: false, playTimer: null,
   detailPhoto: null,
 };
@@ -56,21 +57,51 @@ function fmtDur(sec){
 function fmtDims(p){ return (p.width && p.height) ? `${p.width}×${p.height}` : '—'; }
 
 /* ============ v1.9.1 高级筛选 / 搜索语法 ============ */
-const DEFAULT_FILTERS = { type: 'all', fav: 'all', from: '', to: '', src: 'all', tag: 'all', folder: 'all' };
+/* ============ v1.9.2 智能分类体系 ============ */
+const CATS = [
+  { key: 'people',     label: '人物', glyph: '人', desc: '人像 · 自拍 · 合影 · 全家福', color: '#e879a6' },
+  { key: 'landscape',  label: '风景', glyph: '景', desc: '山水 · 旅行 · 天空 · 日落',   color: '#3fa9d8' },
+  { key: 'animal',     label: '动物', glyph: '动', desc: '猫狗 · 宠物 · 鸟兽鱼虫',       color: '#e0a458' },
+  { key: 'plant',      label: '花草', glyph: '花', desc: '花卉 · 绿植 · 树木 · 盆栽',   color: '#52b788' },
+  { key: 'food',       label: '美食', glyph: '食', desc: '餐饮 · 蛋糕 · 烧烤 · 咖啡',   color: '#e07a5f' },
+  { key: 'building',   label: '建筑', glyph: '筑', desc: '楼房 · 街景 · 古建 · 桥梁',   color: '#8d99ae' },
+  { key: 'vehicle',    label: '交通', glyph: '车', desc: '汽车 · 摩托 · 火车 · 飞机',   color: '#6c7ae0' },
+  { key: 'object',     label: '物品', glyph: '物', desc: '数码 · 首饰 · 玩具 · 日常物', color: '#b08bb5' },
+  { key: 'document',   label: '文档', glyph: '文', desc: '票据 · 证件 · 合同 · 扫描件', color: '#7d8790' },
+  { key: 'screenshot', label: '截图', glyph: '屏', desc: '屏幕截图 · 聊天记录 · 界面', color: '#5c6bc0' },
+  { key: 'other',      label: '其他', glyph: '他', desc: '暂未能自动归类的内容',       color: '#9aa0a6' },
+];
+const CAT_BY_KEY = Object.fromEntries(CATS.map(c => [c.key, c]));
+function catKey(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (!v || v === 'all') return 'all';
+  if (CAT_BY_KEY[v]) return v;
+  for (const c of CATS) {
+    if (c.label.toLowerCase() === v || c.label.toLowerCase().includes(v) || v.includes(c.label.toLowerCase())) return c.key;
+  }
+  const alias = { 人像:'people', 人物:'people', 照片:'people', 风光:'landscape', 景色:'landscape', 旅游:'landscape',
+    宠物:'animal', 花卉:'plant', 绿植:'plant', 餐饮:'food', 楼房:'building', 汽车:'vehicle',
+    截图:'screenshot', 票据:'document', 文件:'document' };
+  return alias[v] || v;
+}
+function photoCat(p) { return CAT_BY_KEY[p.category] ? p.category : 'other'; }
+
+const DEFAULT_FILTERS = { type: 'all', fav: 'all', from: '', to: '', src: 'all', cat: 'all', tag: 'all', folder: 'all' };
 const FILTER_LABELS = {
   type: '文件类型', fav: '收藏状态', from: '开始日期', to: '结束日期',
-  src: '日期来源', tag: '标签', folder: '文件夹', keyword: '搜索',
+  src: '日期来源', cat: '智能分类', tag: '标签', folder: '文件夹', keyword: '搜索',
 };
 const FILTER_VALUES = {
   type: { photo: '仅照片', video: '仅视频' },
   fav: { yes: '已收藏', no: '未收藏' },
   src: { exif: 'EXIF', filename: '文件名', media: '视频元数据', fs: '文件系统' },
+  cat: Object.fromEntries(CATS.map(c => [c.key, c.label])),
 };
-/* 搜索框快捷语法：folder:2023 / tag:家人 / src:filename / date:2022-02 / after / before / year / type / fav */
+/* 搜索框快捷语法：folder:2023 / cat:风景 / tag:家人 / src:filename / date:2022-02 / after / before / year / type / fav */
 function parseQuery(q) {
   const raw = String(q || '').trim();
   const quick = {};
-  const re = /(folder|tag|src|type|fav|date|after|before|year)\s*[:：]\s*("[^"]+"|'[^']+'|\S+)/gi;
+  const re = /(folder|cat|tag|src|type|fav|date|after|before|year)\s*[:：]\s*("[^"]+"|'[^']+'|\S+)/gi;
   let m;
   const rest = raw.replace(re, (full, key, val) => {
     quick[key.toLowerCase()] = String(val).replace(/^["']|["']$/g, '').toLowerCase();
@@ -119,6 +150,7 @@ function applyQuickFilters(p, q) {
   if (q.type && typeKey(q.type) && isVideo(p) !== (typeKey(q.type) === 'video')) return false;
   if (q.fav && favKey(q.fav) && (!!p.favorite !== (favKey(q.fav) === 'yes'))) return false;
   if (q.src && srcKey(q.src) !== srcKey(p.dateSrc || 'fs')) return false;
+  if (q.cat && catKey(q.cat) !== 'all' && photoCat(p) !== catKey(q.cat)) return false;
   if (q.tag && !tagMatches(p, q.tag)) return false;
   if (q.folder && !folderMatches(p, q.folder)) return false;
   if (q.date && !fmtYMD(p.date).startsWith(datePrefix(q.date))) return false;
@@ -178,7 +210,7 @@ function updateFilterUI() {
   const f = S.filters;
   const set = (id, v) => { const el = $(id); if (el) el.value = v || ''; };
   set('#fType', f.type); set('#fFav', f.fav); set('#fSrc', f.src);
-  set('#fTag', f.tag); set('#fFolder', f.folder); set('#fFrom', f.from); set('#fTo', f.to);
+  set('#fCat', f.cat); set('#fTag', f.tag); set('#fFolder', f.folder); set('#fFrom', f.from); set('#fTo', f.to);
   const fill = (id, pairs) => {
     const el = $(id); if (!el) return;
     const sig = JSON.stringify(pairs);
@@ -187,6 +219,7 @@ function updateFilterUI() {
     el.innerHTML = pairs.map(([v, t, title]) => `<option value="${esc(v)}"${title ? ` title="${esc(title)}"` : ''}>${esc(t)}</option>`).join('');
     el.value = id === '#fTag' ? f.tag : f.folder;
   };
+  fill('#fCat', [['all', '全部分类'], ...CATS.map(c => [c.key, c.label])]);
   fill('#fTag', [['all', '全部标签'], ...S.tags.map(t => [t.id, t.name])]);
   const roots = S.folders.length ? S.folders : [...new Set(S.photos.map(p => p.root).filter(Boolean))];
   fill('#fFolder', [['all', '全部文件夹'], ...roots.map(r => [r, lastDirName(r), r])]);
@@ -206,7 +239,7 @@ function closeFilterPanel() {
 function readFilterPanel() {
   const get = (id) => { const el = $(id); return el ? el.value : DEFAULT_FILTERS[id]; };
   S.filters = {
-    type: get('#fType'), fav: get('#fFav'), src: get('#fSrc'),
+    type: get('#fType'), fav: get('#fFav'), src: get('#fSrc'), cat: get('#fCat'),
     tag: get('#fTag'), folder: get('#fFolder'),
     from: get('#fFrom'), to: get('#fTo'),
   };
@@ -297,6 +330,8 @@ function updateBadges() {
   $('#cntVideo').textContent = S.photos.filter(p => p.kind === 'video').length;
   $('#cntTrash').textContent = S.trashed.length;
   $('#cntDup').textContent = S.dupGroups.length;
+  const cb = $('#cntCategory');
+  if (cb) cb.textContent = S.photos.filter(p => (p.catVer || 0) >= 1 && photoCat(p) !== 'other').length;
 }
 /* ============ 扫描进度：2px 细进度条 + 胶囊状态（不遮内容） ============ */
 const PHASE_LABEL = { enumerate: '列举文件', compare: '比对索引', fill: '读取新文件', write: '写入索引', done: '完成' };
@@ -330,6 +365,20 @@ function bindScanEvents() {
     }
     await reloadCatalog();
   });
+  // v1.9.2 智能分类进度
+  if (window.api.onClassifyProgress) {
+    window.api.onClassifyProgress((p) => {
+      S.classifyDone = p.done || 0; S.classifyTotal = p.total || 0;
+      if (S.page === 'category' && !S.currentCategory) renderCategory();
+    });
+    window.api.onClassifyDone(async (p) => {
+      S.classifyRunning = false;
+      await reloadCatalog();
+      toast(p && p.cancelled
+        ? `已停止识别（完成 ${p.done} 张）`
+        : `识别完成：${p ? p.done : 0} 张，更新 ${p ? p.changed : 0} 张`);
+    });
+  }
 }
 function updateScanUI(p) {
   const bar = $('#scanBar'), pill = $('#scanPill'), text = $('#scanText');
@@ -434,10 +483,11 @@ function currentPhotos() {
     if (S.photoOnly) list = list.filter(p => !isVideo(p));
   }
   else if (S.page === 'albums') list = S.currentAlbumId ? list.filter(p => (S.albums.find(a=>a.id===S.currentAlbumId)?.items||[]).includes(p.id)) : list;
+  else if (S.page === 'category' && S.currentCategory) list = list.filter(p => photoCat(p) === S.currentCategory);
   if (S.currentTag) list = list.filter(p => (p.tags||[]).includes(S.currentTag));
 
   // 高级筛选只作用于浏览页，避免切到相册/标签页后出现看不见条件的“隐形过滤”
-  const advanced = ['all', 'favorite', 'video'].includes(S.page);
+  const advanced = ['all', 'favorite', 'video', 'category'].includes(S.page);
   if (advanced) {
     const f = S.filters;
     if (f.type === 'photo') list = list.filter(p => !isVideo(p));
@@ -447,6 +497,7 @@ function currentPhotos() {
     if (f.from) list = list.filter(p => fmtYMD(p.date) >= f.from);
     if (f.to) list = list.filter(p => fmtYMD(p.date) <= f.to);
     if (f.src !== 'all') list = list.filter(p => srcKey(p.dateSrc || 'fs') === srcKey(f.src));
+    if (f.cat !== 'all') list = list.filter(p => photoCat(p) === catKey(f.cat));
     if (f.tag !== 'all') list = list.filter(p => (p.tags || []).includes(f.tag));
     if (f.folder !== 'all') list = list.filter(p => (p.root || '') === f.folder || String(p.path || '').startsWith(f.folder));
   }
@@ -460,6 +511,8 @@ function currentPhotos() {
       if (String(p.path || '').toLowerCase().includes(text)) return true;
       if (lastDirName(p.path).toLowerCase().includes(text)) return true;
       if (fmtDateFull(p.date).toLowerCase().includes(text) || fmtYMD(p.date).includes(text)) return true;
+      const cat = CAT_BY_KEY[photoCat(p)];
+      if (cat && (cat.label.toLowerCase().includes(text) || cat.desc.toLowerCase().includes(text))) return true;
       return (p.tags || []).some(id => {
         const t = tagById(id);
         return t && t.name.toLowerCase().includes(text);
@@ -488,16 +541,21 @@ function render() {
   const titles = {
     all:['全部照片',`${S.photos.length} 张照片`], favorite:['我的收藏',`${S.photos.filter(p=>p.favorite).length} 张收藏`],
     video:['视频',`${S.photos.filter(p=>p.kind==='video').length} 个视频`],
-    people:['人物相册','按人物智能聚合'], tags:['标签管理','给照片贴标签，快速归类'],
+    people:['人物相册','按人物智能聚合'], category:['智能分类','按内容自动归类'], tags:['标签管理','给照片贴标签，快速归类'],
     albums:['自定义相册',`${S.albums.length} 个相册`], dedup:['智能去重',`发现 ${S.dupGroups.length} 组重复`],
     trash:['回收站',`${S.trashed.length} 张待清理`], stats:['统计分析','你的照片数据一览'], settings:['设置','偏好与文件夹管理'],
   };
-  const [t, sub0] = titles[S.page] || titles.all;
+  let [t, sub0] = titles[S.page] || titles.all;
   let sub = sub0;
   // 只看照片：计数与过滤结果一致（提示已过滤的视频数）
   if (S.page === 'all' && S.photoOnly) {
     const vids = S.photos.filter(p => isVideo(p)).length;
     sub = `${S.photos.length - vids} 张照片${vids ? `（已过滤 ${vids} 个视频）` : ''}`;
+  }
+  if (S.page === 'category' && S.currentCategory) {
+    const c = CAT_BY_KEY[S.currentCategory];
+    t = c ? c.label : '智能分类';
+    sub = `${c ? c.desc : ''} · ${currentPhotos().length} 张`;
   }
   if (['all', 'favorite', 'video'].includes(S.page)) {
     const shown = currentPhotos().length;
@@ -508,13 +566,13 @@ function render() {
   }
   $('#pageTitle').textContent = (S.page==='tags' && S.currentTag) ? (tagById(S.currentTag)?.name || t) : t;
   $('#pageSub').textContent = sub;
-  const browse = ['all','favorite','video'].includes(S.page);
+  const browse = ['all','favorite','video'].includes(S.page) || (S.page === 'category' && !!S.currentCategory);
   $('#searchBox').style.display = (browse || (S.page==='tags' && S.currentTag)) ? 'flex' : 'none';
   const fbVis = $('#btnFilter');
   if (fbVis) fbVis.style.display = browse ? 'flex' : 'none';
   if (!browse) closeFilterPanel();
   $('#modeSwitch').style.display = browse ? 'flex' : 'none';
-  $('#sortBox').style.display = ['all','favorite','video'].includes(S.page) ? 'flex' : 'none';
+  $('#sortBox').style.display = (['all','favorite','video'].includes(S.page) || browse) ? 'flex' : 'none';
   // 「只看照片」切换只在全部照片页显示
   const pbtn = $('#photoOnlyBtn');
   if (pbtn) {
@@ -522,9 +580,10 @@ function render() {
     pbtn.classList.toggle('on', S.photoOnly);
   }
 
-  if ((!S.folders.length || !S.photos.length) && !['trash','stats','settings'].includes(S.page)) { renderEmptyFolder(); return; }
+  if ((!S.folders.length || !S.photos.length) && !['trash','stats','settings','category'].includes(S.page)) { renderEmptyFolder(); return; }
   switch (S.page) {
     case 'all': case 'favorite': case 'video': renderBrowse(); break;
+    case 'category': if (S.currentCategory) renderBrowse(); else renderCategory(); break;
     case 'people': renderPeople(); break;
     case 'albums': renderAlbums(); break;
     case 'dedup': renderDedup(); break;
@@ -581,15 +640,22 @@ async function pickFolder() {
 }
 
 /* ============ 浏览视图 ============ */
+function bindCatBack() {
+  const b = $('#catBack');
+  if (b) b.onclick = () => { S.currentCategory = null; render(); };
+}
 function renderBrowse() {
   const list = currentPhotos();
   const bar = filterBarHTML(list.length);
+  const back = (S.page === 'category' && S.currentCategory) ? '<div class="cat-back" id="catBack">← 返回分类总览</div>' : '';
   if (!list.length) {
     renderEmptyList();
+    if (back) content.insertAdjacentHTML('afterbegin', back);
     if (bar) { content.insertAdjacentHTML('afterbegin', bar); bindFilterBar(); }
+    bindCatBack();
     return;
   }
-  let html = bar;
+  let html = bar + back;
   if (S.mode === 'timeline') {
     const groups = groupByDate(list);
     for (const [date, items] of groups) {
@@ -611,6 +677,7 @@ function renderBrowse() {
   if (S.selectMode) html += batchBarHTML();
   content.innerHTML = html;
   bindFilterBar();
+  bindCatBack();
   bindBrowse();
   // 时间轴：右侧年份快跳导航（≥2 个年份才显示）
   if (S.mode === 'timeline') bindYearNav(groupByDate(list));
@@ -767,6 +834,63 @@ function bindBatchBar() {
 }
 
 /* ============ 人物相册 ============ */
+/* ============ v1.9.2 智能分类总览 ============ */
+function catCounts() {
+  const counts = Object.fromEntries(CATS.map(c => [c.key, 0]));
+  let pending = 0;
+  for (const p of S.photos) {
+    counts[photoCat(p)]++;
+    if ((p.catVer || 0) < 1) pending++;
+  }
+  return { counts, pending };
+}
+function bindCatToolbar() {
+  const run = $('#catRun'), all = $('#catRunAll'), stop = $('#catStop');
+  if (run) run.onclick = () => doClassify(false);
+  if (all) all.onclick = () => doClassify(true);
+  if (stop) stop.onclick = async () => { await window.api.classifyCancel(); toast('正在停止…'); };
+  $$('[data-cat]').forEach(el => el.onclick = () => { S.currentCategory = el.dataset.cat; render(); });
+}
+async function doClassify(force) {
+  if (S.classifyRunning) return;
+  S.classifyRunning = true; S.classifyDone = 0; S.classifyTotal = 0;
+  render();
+  try {
+    const res = await window.api.classifyRun({ force });
+    if (res && res.busy) toast('已有识别任务在运行');
+  } catch (e) { toast('识别失败：' + (e && e.message || e)); }
+}
+function renderCategory() {
+  const { counts, pending } = catCounts();
+  const pct = S.classifyTotal ? Math.min(100, Math.round(S.classifyDone / S.classifyTotal * 100)) : 0;
+  const running = S.classifyRunning;
+  let html = `<div class="cat-toolbar">
+    <span class="pending">已归类 ${S.photos.length - pending} 张${pending ? ` · <b>${pending}</b> 张待识别` : ''}</span>
+    <span class="spacer"></span>
+    ${running
+      ? `<button id="catStop">停止识别</button>`
+      : `<button class="primary" id="catRun">${pending ? '一键识别' : '重新识别'}</button>${pending ? '<button id="catRunAll">重新识别全部</button>' : ''}`}
+    <div class="cat-progress${running ? ' on' : ''}"><i style="width:${pct}%"></i></div>
+  </div>`;
+  if (!S.photos.length) {
+    html += `<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg></div><h3>还没有照片</h3><p>先选择照片文件夹并建立索引，再来做智能分类。</p></div>`;
+  } else {
+    html += '<div class="cat-grid">' + CATS.map(c => {
+      const first = S.photos.find(p => photoCat(p) === c.key && !isVideo(p));
+      const cover = first
+        ? `<img src="${thumbSrc(first)}" loading="lazy" alt="">`
+        : `<div class="cat-glyph" style="background:${c.color}">${c.glyph}</div>`;
+      return `<div class="cat-card" data-cat="${c.key}">
+        <div class="cat-cover">${cover}</div>
+        <div class="cat-body"><div class="cn">${c.label}</div><div class="cd" title="${esc(c.desc)}">${esc(c.desc)}</div>
+        <div class="cc">${counts[c.key] || 0} 张</div></div>
+      </div>`;
+    }).join('') + '</div>';
+  }
+  content.innerHTML = html;
+  bindCatToolbar();
+}
+
 function renderPeople() {
   const portrait = S.photos.filter(p => p.height > p.width*1.05 && p.width>200);
   const byFolder = new Map();
@@ -1225,6 +1349,10 @@ function renderStats() {
   },0);
   const simGroups = S.simGroups.length;
   const trashSize = S.trashed.reduce((n,t)=>n+(t.size||0),0);
+  /* v1.9.2：分类分布 */
+  const { counts: catCnt, pending: catPending } = catCounts();
+  const catArr = CATS.map(c => [c.label, catCnt[c.key] || 0, c.color]).sort((a, b) => b[1] - a[1]);
+  const maxCat = Math.max(1, ...catArr.map(x => x[1]));
 
   let html=`<div class="stats-wrap">
     <div class="stat-hero">
@@ -1242,6 +1370,10 @@ function renderStats() {
       <div class="stat-panel"><h4>📂 来源文件夹占用（前 8）</h4>
         ${rootArr.map(([r,o])=>`<div class="bar-row"><div class="bl" title="${esc(r)}">${esc(lastDirName(r))}</div><div class="bt"><div class="bf" style="width:${o.size/maxRootSize*100}%"></div></div><div class="bv">${fmtSize(o.size)} · ${o.n} 张</div></div>`).join('')||'<p style="color:var(--sub);font-size:12px">暂无数据</p>'}
       </div>
+    </div>
+    <div class="stat-panel"><h4>◈ 智能分类分布 <span style="font-size:11px;color:var(--sub);font-weight:600">${catPending ? `${catPending} 张待识别` : '已全部识别'}</span></h4>
+      ${catArr.map(([label, n, color]) => `<div class="bar-row"><div class="bl">${label}</div><div class="bt"><div class="bf" style="width:${n / maxCat * 100}%;background:${color}"></div></div><div class="bv">${n} 张 · ${total ? Math.round(n / total * 100) : 0}%</div></div>`).join('')}
+      <div class="stat-hint">识别基于文件名/文件夹关键词与画面颜色特征，纯本地离线完成；详情页可手动改分类。</div>
     </div>
     <div class="stat-panel"><h4>🧹 整理空间</h4>
       <div class="stat-summary">
@@ -1607,9 +1739,16 @@ async function openDetail(p) {
     ['创建时间',fmtDateFull(d.created)],['修改时间',fmtDateFull(d.modified)],
     ['所在文件夹',d.path.substring(0,Math.max(d.path.lastIndexOf('\\'),d.path.lastIndexOf('/')))],
   );
+  const catSelHTML = `<select id="detailCat" title="手动指定分类（不会被自动识别覆盖）">${CATS.map(c=>`<option value="${c.key}"${photoCat(p)===c.key?' selected':''}>${c.label}</option>`).join('')}</select>${p.catBy==='manual'?' <span style="font-size:10px;color:var(--sub)">手动指定</span>':''}`;
   $('#detailRows').innerHTML=rows.map(([k,v])=>`<div class="detail-row"><span class="k">${k}</span><span class="v">${esc(v||'—')}</span></div>`).join('')
+    +`<div class="detail-row"><span class="k">智能分类</span><span class="v">${catSelHTML}</span></div>`
     +`<div style="margin-top:16px"><div style="font-size:12px;font-weight:700;margin-bottom:9px">标签</div>
       <div style="display:flex;flex-wrap:wrap;gap:8px">${S.tags.map(t=>`<span class="tag-chip ${(p.tags||[]).includes(t.id)?'on':''}" data-dtag="${t.id}" style="background:${t.color}22;color:${t.color}"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span>`).join('')||'<span style="color:var(--sub);font-size:12px">暂无标签，去「标签管理」新建</span>'}</div></div>`;
+  $('#detailCat').onchange=async e=>{
+    const res=await window.api.classifySet(p.id,e.target.value);
+    if(res&&res.ok){ p.category=res.category; p.catBy='manual'; p.catVer=1; toast('分类已更新'); render(); }
+    else toast('分类修改失败');
+  };
   $$('[data-dtag]').forEach(el=>el.onclick=async()=>{
     const r=await window.api.togglePhotoTag(p.id,el.dataset.dtag); p.tags=r;
     S.photoTags[p.id]=r; el.classList.toggle('on'); toast('标签已更新');
@@ -1756,7 +1895,7 @@ function bindGlobal() {
     const item=e.target.closest('.nav-item'); if(!item)return;
     $$('.nav-item').forEach(x=>x.classList.remove('on')); item.classList.add('on');
     S.page=item.dataset.page; S.selectMode=false; S.selected.clear(); S.keyword='';
-    $('#searchInput').value=''; S.currentAlbumId=null; S.currentTag=null; stopSlideshow();
+    $('#searchInput').value=''; S.currentAlbumId=null; S.currentTag=null; S.currentCategory=null; stopSlideshow();
     render();
   };
   $('#modeSwitch').onclick=e=>{

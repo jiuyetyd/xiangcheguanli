@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const catalog = require('./catalog');
 const { indexFile, computeShotDate, VIDEO_EXT } = require('./imgmeta');
+const classifier = require('./classifier');
 
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
 const ALL_EXT = new Set([...IMG_EXT, ...VIDEO_EXT]);   // 图片 + 视频，同入扫描白名单
@@ -213,6 +214,13 @@ async function run(mode, opts = {}) {
       const isVideo = VIDEO_EXT.has(path.extname(item.fp).toLowerCase());
       // 拍摄日期：EXIF → 文件名日期 → 视频容器创建时间；都没有才用文件系统时间（常是转存时间，不可靠）
       const shot = await computeShotDate(item.fp, isVideo);
+      /* v1.9.2：新文件入索引时顺手做智能分类，老索引由分类页「一键识别」增量补算 */
+      let cls = { cat: 'other', by: 'none', score: 0 };
+      try {
+        cls = await classifier.classify(item.fp, {
+          width: meta.width, height: meta.height, kind: isVideo ? 'video' : undefined,
+        });
+      } catch (e) {}
       const entry = {
         id: item.id,
         path: item.fp,
@@ -222,6 +230,9 @@ async function run(mode, opts = {}) {
         date: shot ? shot.ms : (item.st.birthtimeMs > 0 ? item.st.birthtimeMs : item.st.mtimeMs),
         dateSrc: shot ? shot.src : 'fs',
         dateVer: DATE_VER,
+        category: cls.cat,
+        catBy: cls.by,
+        catVer: classifier.CAT_VER,
         width: meta.width,
         height: meta.height,
         hash: meta.hash,

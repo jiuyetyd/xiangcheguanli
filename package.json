@@ -1,7 +1,7 @@
 {
   "name": "jiuye-album",
-  "version": "1.9.1",
-  "description": "九爷相册管理 - 功能增强：高级筛选与快捷搜索语法、日期来源与文件夹占用统计、整理空间分析",
+  "version": "1.9.2",
+  "description": "九爷相册管理 - 功能增强：智能分类（人物/风景/动物等 11 类）与分类浏览、筛选、统计",
   "main": "main.js",
   "author": "九爷",
   "license": "UNLICENSED",
@@ -31,6 +31,7 @@
       "simworker.js",
       "simworker-preload.js",
       "imgmeta.js",
+      "classifier.js",
       "package.json"
     ],
     "asar": true,

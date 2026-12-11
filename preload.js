@@ -66,5 +66,13 @@ contextBridge.exposeInMainWorld('api', {
   selectExportDir: () => ipcRenderer.invoke('select-export-dir'),
   batchRename: (items) => ipcRenderer.invoke('batch-rename', items),
 
+  // 智能分类（v1.9.2）
+  classifyRun: (opts) => ipcRenderer.invoke('classify-run', opts),
+  classifyCancel: () => ipcRenderer.invoke('classify-cancel'),
+  classifyStatus: () => ipcRenderer.invoke('classify-status'),
+  classifySet: (id, cat) => ipcRenderer.invoke('classify-set', id, cat),
+  onClassifyProgress: (cb) => ipcRenderer.on('classify:progress', (e, p) => cb(p)),
+  onClassifyDone: (cb) => ipcRenderer.on('classify:done', (e, p) => cb(p)),
+
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
 });
