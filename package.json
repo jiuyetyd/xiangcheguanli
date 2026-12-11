@@ -1,7 +1,7 @@
 {
   "name": "jiuye-album",
-  "version": "1.9.2",
-  "description": "九爷相册管理 - 功能增强：智能分类（人物/风景/动物等 11 类）与分类浏览、筛选、统计",
+  "version": "1.9.3",
+  "description": "九爷相册管理 - 功能增强：人脸识别人物聚类（SCRFD+ArcFace 本地推理）、人物相册与手动归组",
   "main": "main.js",
   "author": "九爷",
   "license": "UNLICENSED",
@@ -32,9 +32,23 @@
       "simworker-preload.js",
       "imgmeta.js",
       "classifier.js",
+      "imgutil.js",
+      "faceengine.js",
+      "facestore.js",
+      "faceworker.js",
+      "facesvc.js",
       "package.json"
     ],
     "asar": true,
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models"
+      }
+    ],
     "electronVersion": "28.3.3",
     "compression": "normal",
     "win": {
@@ -69,5 +83,10 @@
   },
   "devDependencies": {
     "electron-builder": "^24.13.3"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "onnxruntime-node": "^1.31.1",
+    "pngjs": "^7.0.0"
   }
 }

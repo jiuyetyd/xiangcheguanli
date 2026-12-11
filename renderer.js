@@ -12,8 +12,9 @@ const S = {
   sort: 'date-desc',
   filters: { type: 'all', fav: 'all', from: '', to: '', src: 'all', cat: 'all', tag: 'all', folder: 'all' },
   photoOnly: false,   // 全部照片页：只看照片（隐藏视频）
-  currentAlbumId: null, currentTag: null, currentCategory: null,
+  currentAlbumId: null, currentTag: null, currentCategory: null, currentPerson: null,
   classifyRunning: false, classifyDone: 0, classifyTotal: 0,
+  faceRunning: false, faceDone: 0, faceTotal: 0, faceFaces: 0, persons: [],
   playing: false, playTimer: null,
   detailPhoto: null,
 };
@@ -317,6 +318,8 @@ async function loadSideData() {
   S.settings = st || S.settings;
   S.albums = albums || [];
   S.trashed = trashed || [];
+  // v1.9.3 人物列表
+  if (window.api.faceList) { try { S.persons = (await window.api.faceList()).persons || []; } catch (e) { S.persons = []; } }
   // 同步照片上的 tags / favorite 状态
   for (const p of S.photos) { p.tags = S.photoTags[p.id] || []; }
   updateBadges();
@@ -377,6 +380,22 @@ function bindScanEvents() {
       toast(p && p.cancelled
         ? `已停止识别（完成 ${p.done} 张）`
         : `识别完成：${p ? p.done : 0} 张，更新 ${p ? p.changed : 0} 张`);
+    });
+  }
+  // v1.9.3 人脸识别进度
+  if (window.api.onFaceProgress) {
+    window.api.onFaceProgress((p) => {
+      S.faceRunning = true; S.faceDone = p.done || 0; S.faceTotal = p.total || 0; S.faceFaces = p.faces || 0;
+      if (S.page === 'people' && !S.currentPerson) renderPeople();
+    });
+    window.api.onFaceDone(async (p) => {
+      S.faceRunning = false;
+      await reloadCatalog();
+      try { S.persons = (await window.api.faceList()).persons || []; } catch (e) {}
+      if (S.page === 'people') render();
+      toast(p && p.cancelled
+        ? `已停止人脸识别（完成 ${p.done} 张）`
+        : `人脸识别完成：${p.faces || 0} 张脸 · ${p.persons || 0} 个人物${p && p.error ? `（${p.error}）` : ''}`);
     });
   }
 }
@@ -484,10 +503,11 @@ function currentPhotos() {
   }
   else if (S.page === 'albums') list = S.currentAlbumId ? list.filter(p => (S.albums.find(a=>a.id===S.currentAlbumId)?.items||[]).includes(p.id)) : list;
   else if (S.page === 'category' && S.currentCategory) list = list.filter(p => photoCat(p) === S.currentCategory);
+  else if (S.page === 'people' && S.currentPerson) list = list.filter(p => (p.faces || []).some(f => f.pid === S.currentPerson));
   if (S.currentTag) list = list.filter(p => (p.tags||[]).includes(S.currentTag));
 
   // 高级筛选只作用于浏览页，避免切到相册/标签页后出现看不见条件的“隐形过滤”
-  const advanced = ['all', 'favorite', 'video', 'category'].includes(S.page);
+  const advanced = ['all', 'favorite', 'video', 'category'].includes(S.page) || (S.page === 'people' && !!S.currentPerson);
   if (advanced) {
     const f = S.filters;
     if (f.type === 'photo') list = list.filter(p => !isVideo(p));
@@ -557,6 +577,11 @@ function render() {
     t = c ? c.label : '智能分类';
     sub = `${c ? c.desc : ''} · ${currentPhotos().length} 张`;
   }
+  if (S.page === 'people' && S.currentPerson) {
+    const per = S.persons.find(x => x.pid === S.currentPerson);
+    t = per ? personName(per) : '人物';
+    sub = `${currentPhotos().length} 张`;
+  }
   if (['all', 'favorite', 'video'].includes(S.page)) {
     const shown = currentPhotos().length;
     const base = S.page === 'favorite' ? S.photos.filter(p => p.favorite).length
@@ -566,7 +591,7 @@ function render() {
   }
   $('#pageTitle').textContent = (S.page==='tags' && S.currentTag) ? (tagById(S.currentTag)?.name || t) : t;
   $('#pageSub').textContent = sub;
-  const browse = ['all','favorite','video'].includes(S.page) || (S.page === 'category' && !!S.currentCategory);
+  const browse = ['all','favorite','video'].includes(S.page) || (S.page === 'category' && !!S.currentCategory) || (S.page === 'people' && !!S.currentPerson);
   $('#searchBox').style.display = (browse || (S.page==='tags' && S.currentTag)) ? 'flex' : 'none';
   const fbVis = $('#btnFilter');
   if (fbVis) fbVis.style.display = browse ? 'flex' : 'none';
@@ -584,7 +609,7 @@ function render() {
   switch (S.page) {
     case 'all': case 'favorite': case 'video': renderBrowse(); break;
     case 'category': if (S.currentCategory) renderBrowse(); else renderCategory(); break;
-    case 'people': renderPeople(); break;
+    case 'people': if (S.currentPerson) renderBrowse(); else renderPeople(); break;
     case 'albums': renderAlbums(); break;
     case 'dedup': renderDedup(); break;
     case 'trash': renderTrash(); break;
@@ -643,19 +668,65 @@ async function pickFolder() {
 function bindCatBack() {
   const b = $('#catBack');
   if (b) b.onclick = () => { S.currentCategory = null; render(); };
+  const pb = $('#personBack');
+  if (pb) pb.onclick = () => { S.currentPerson = null; render(); };
+}
+function personActionsHTML() {
+  const per = S.persons.find(x => x.pid === S.currentPerson);
+  if (!per) return '';
+  const others = S.persons.filter(x => x.pid !== per.pid);
+  return `<div class="person-actions">
+    <span class="pa-name">${esc(personName(per))} · ${per.count} 张</span>
+    <span class="spacer"></span>
+    <button id="paRename">重命名</button>
+    ${others.length ? `<select id="paMergeSel">${others.map(x => `<option value="${x.pid}">合并到：${esc(personName(x))}</option>`).join('')}</select><button id="paMerge">合并</button>` : ''}
+    <button id="paDelete" class="danger">删除该人物</button>
+  </div>`;
+}
+function bindPersonActions() {
+  const bar = $('.person-actions');
+  if (!bar) return;
+  const per = S.persons.find(x => x.pid === S.currentPerson);
+  const refresh = async () => { S.persons = (await window.api.faceList()).persons || []; await reloadCatalog(); };
+  const rn = $('#paRename');
+  if (rn) rn.onclick = () => showPrompt('给人物起个名字（如：爸爸）', async (name) => {
+    if (!name) return;
+    await window.api.faceRename(per.pid, name);
+    await refresh(); toast('已命名');
+  });
+  const mg = $('#paMerge');
+  if (mg) mg.onclick = async () => {
+    const target = $('#paMergeSel').value;
+    if (!target || !per) return;
+    if (!(await askConfirm('确定把这两个人物合并吗？\n合并后不可自动拆分，可在详情页手动调整。'))) return;
+    await window.api.faceMerge(target, per.pid);
+    S.currentPerson = target;
+    await refresh(); toast('已合并');
+  };
+  const del = $('#paDelete');
+  if (del) del.onclick = async () => {
+    if (!(await askConfirm('删除这个人物？\n只解除关联，照片本身不受影响。'))) return;
+    await window.api.faceDelete(per.pid);
+    S.currentPerson = null;
+    await refresh(); toast('已删除人物');
+  };
 }
 function renderBrowse() {
   const list = currentPhotos();
   const bar = filterBarHTML(list.length);
-  const back = (S.page === 'category' && S.currentCategory) ? '<div class="cat-back" id="catBack">← 返回分类总览</div>' : '';
+  let back = '';
+  if (S.page === 'category' && S.currentCategory) back = '<div class="cat-back" id="catBack">← 返回分类总览</div>';
+  else if (S.page === 'people' && S.currentPerson) back = '<div class="cat-back" id="personBack">← 返回人物列表</div>';
+  const actions = (S.page === 'people' && S.currentPerson) ? personActionsHTML() : '';
   if (!list.length) {
     renderEmptyList();
     if (back) content.insertAdjacentHTML('afterbegin', back);
+    if (actions) content.insertAdjacentHTML('afterbegin', actions);
     if (bar) { content.insertAdjacentHTML('afterbegin', bar); bindFilterBar(); }
-    bindCatBack();
+    bindCatBack(); bindPersonActions();
     return;
   }
-  let html = bar + back;
+  let html = bar + back + actions;
   if (S.mode === 'timeline') {
     const groups = groupByDate(list);
     for (const [date, items] of groups) {
@@ -678,6 +749,7 @@ function renderBrowse() {
   content.innerHTML = html;
   bindFilterBar();
   bindCatBack();
+  bindPersonActions();
   bindBrowse();
   // 时间轴：右侧年份快跳导航（≥2 个年份才显示）
   if (S.mode === 'timeline') bindYearNav(groupByDate(list));
@@ -833,8 +905,67 @@ function bindBatchBar() {
   });
 }
 
-/* ============ 人物相册 ============ */
-/* ============ v1.9.2 智能分类总览 ============ */
+/* ============ 人物相册（v1.9.3 人脸识别聚类） ============ */
+function personName(per) { return per && per.name ? per.name : `人物 ${(per ? per.seq : 0) + 1}`; }
+async function refreshPersons() {
+  try { S.persons = (await window.api.faceList()).persons || []; } catch (e) {}
+}
+async function doFaceRun(force) {
+  if (S.faceRunning) return;
+  S.faceRunning = true; S.faceDone = 0; S.faceTotal = 0; S.faceFaces = 0;
+  render();
+  try {
+    const res = await window.api.faceRun({ force });
+    if (res && res.busy) { S.faceRunning = false; toast('已有识别任务在运行'); render(); }
+  } catch (e) { S.faceRunning = false; toast('识别失败：' + (e && e.message || e)); render(); }
+}
+function bindFaceToolbar() {
+  const run = $('#faceRun'), all = $('#faceRunAll'), stop = $('#faceStop'), recl = $('#faceRecl');
+  if (run) run.onclick = () => doFaceRun(false);
+  if (all) all.onclick = () => doFaceRun(true);
+  if (stop) stop.onclick = async () => { await window.api.faceCancel(); toast('正在停止…'); };
+  if (recl) recl.onclick = async () => {
+    if (!(await askConfirm('重新聚类会按人脸特征重排全部人物，已命名的名字会尽量保留。\n继续？'))) return;
+    toast('重聚类中…');
+    const r = await window.api.faceRecluster();
+    if (r && r.ok) {
+      await refreshPersons();
+      await reloadCatalog();
+      toast(`重聚类完成：${r.persons} 个人物 · ${r.faces} 张脸`);
+    }
+  };
+}
+function renderPeople() {
+  const pending = S.photos.filter(p => p.kind !== 'video' && !p.fd).length;
+  const pct = S.faceTotal ? Math.min(100, Math.round(S.faceDone / S.faceTotal * 100)) : 0;
+  const running = S.faceRunning;
+  const withCovers = S.persons.filter(x => x.coverId && x.count > 0);
+  let html = `<div class="cat-toolbar">
+    <span class="pending">${S.persons.filter(x => x.count > 0 || x.name).length} 个人物 · 已识别 ${S.photos.filter(p => p.fd).length} 张${pending ? ` · <b>${pending}</b> 张待识别` : ''}</span>
+    <span class="spacer"></span>
+    ${running ? `<button id="faceStop">停止识别</button>`
+      : `<button class="primary" id="faceRun">${pending ? '识别新人脸' : '增量识别'}</button>${pending ? '' : '<button id="faceRunAll">重新识别全部</button>'}`}
+    ${!running && S.persons.length ? '<button id="faceRecl">重新聚类</button>' : ''}
+    <div class="cat-progress${running ? ' on' : ''}"><i style="width:${pct}%"></i></div>
+  </div>`;
+  if (!withCovers.length) {
+    html += `<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5.2a3.2 3.2 0 0 1 0 6"/><path d="M18 14.4c1.8.9 3 2.8 3 5.1"/></svg></div>
+      <h3>还没有识别出人物</h3><p>点上方「识别新人脸」开始全库人脸识别（纯本地离线，照片不出电脑）。<br>识别完成后这里会出现人物卡片，点击即可浏览 TA 的照片。</p></div>`;
+  } else {
+    html += '<div class="people-grid">' + withCovers.map(per => {
+      const cover = S.photos.find(p => p.id === per.coverId);
+      return `<div class="person" data-pid="${per.pid}" title="${esc(personName(per))} · ${per.count} 张">
+        <div class="av">${cover ? thumbHTML(cover) : ''}</div>
+        <div class="nm">${esc(personName(per))}</div>
+        <div class="ct">${per.count} 张</div>
+      </div>`;
+    }).join('') + '</div>';
+    html += `<div class="stat-hint" style="margin:14px 4px">按人脸特征自动聚类，同名不一定同脸，可在详情页手动归组纠错；侧脸、远景、糊图可能漏检。</div>`;
+  }
+  content.innerHTML = html;
+  bindFaceToolbar();
+  $$('.person').forEach(el => el.onclick = () => { S.currentPerson = el.dataset.pid; S.keyword=''; $('#searchInput').value=''; render(); });
+}
 function catCounts() {
   const counts = Object.fromEntries(CATS.map(c => [c.key, 0]));
   let pending = 0;
@@ -889,29 +1020,6 @@ function renderCategory() {
   }
   content.innerHTML = html;
   bindCatToolbar();
-}
-
-function renderPeople() {
-  const portrait = S.photos.filter(p => p.height > p.width*1.05 && p.width>200);
-  const byFolder = new Map();
-  for (const p of portrait) {
-    const sep = p.path.includes('\\')?'\\':'/';
-    const folder = p.path.substring(0, p.path.lastIndexOf(sep));
-    const name = folder.split(/[\\/]/).pop() || '未分类';
-    if(!byFolder.has(name))byFolder.set(name,[]);
-    byFolder.get(name).push(p);
-  }
-  const groups=[...byFolder.entries()].filter(([,v])=>v.length>=1).sort((a,b)=>b[1].length-a[1].length);
-  if(!groups.length){
-    content.innerHTML=`<div class="empty"><div class="ill"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/></svg></div><h3>未发现明显人像照片</h3><p>人物相册会按竖构图照片的存放文件夹智能聚合，导入照片后即可查看。</p></div>`;
-    return;
-  }
-  let html=`<div class="sec-title"><h3>按文件夹聚合的人像</h3><span class="hint">竖构图照片 · 共 ${portrait.length} 张</span></div><div class="people-grid">`;
-  groups.forEach(([name,items],gi)=>{
-    html+=`<div class="person" data-person="${gi}"><div class="av">${thumbHTML(items[0])}</div><div class="nm">${esc(name)}</div><div class="ct">${items.length} 张</div></div>`;
-  });
-  html+='</div>'; content.innerHTML=html;
-  $$('.person').forEach(el=>el.onclick=()=>{const g=groups[+el.dataset.person]; openViewer(g[1][0].id,g[1]);});
 }
 
 /* ============ 自定义相册 ============ */
@@ -1353,6 +1461,11 @@ function renderStats() {
   const { counts: catCnt, pending: catPending } = catCounts();
   const catArr = CATS.map(c => [c.label, catCnt[c.key] || 0, c.color]).sort((a, b) => b[1] - a[1]);
   const maxCat = Math.max(1, ...catArr.map(x => x[1]));
+  /* v1.9.3：人物 */
+  const faceTotalN = S.photos.reduce((n, p) => n + (p.faces ? p.faces.length : 0), 0);
+  const perArr = S.persons.filter(x => x.count > 0).sort((a, b) => b.count - a.count).slice(0, 8)
+    .map(x => [personName(x), x.count]);
+  const maxPer = Math.max(1, ...perArr.map(x => x[1]));
 
   let html=`<div class="stats-wrap">
     <div class="stat-hero">
@@ -1374,6 +1487,10 @@ function renderStats() {
     <div class="stat-panel"><h4>◈ 智能分类分布 <span style="font-size:11px;color:var(--sub);font-weight:600">${catPending ? `${catPending} 张待识别` : '已全部识别'}</span></h4>
       ${catArr.map(([label, n, color]) => `<div class="bar-row"><div class="bl">${label}</div><div class="bt"><div class="bf" style="width:${n / maxCat * 100}%;background:${color}"></div></div><div class="bv">${n} 张 · ${total ? Math.round(n / total * 100) : 0}%</div></div>`).join('')}
       <div class="stat-hint">识别基于文件名/文件夹关键词与画面颜色特征，纯本地离线完成；详情页可手动改分类。</div>
+    </div>
+    <div class="stat-panel"><h4>👥 人物（人脸识别） <span style="font-size:11px;color:var(--sub);font-weight:600">${faceTotalN ? `${S.persons.length} 个人物 · ${faceTotalN} 张脸` : '尚未识别'}</span></h4>
+      ${perArr.map(([name, n]) => `<div class="bar-row"><div class="bl">${esc(name)}</div><div class="bt"><div class="bf" style="width:${n / maxPer * 100}%;background:#e879a6"></div></div><div class="bv">${n} 张</div></div>`).join('') || '<p style="color:var(--sub);font-size:12px">还没识别人脸，去「人物相册」开始识别</p>'}
+      <div class="stat-hint">按人脸特征自动聚类，照片全部在本机处理。</div>
     </div>
     <div class="stat-panel"><h4>🧹 整理空间</h4>
       <div class="stat-summary">
@@ -1740,10 +1857,15 @@ async function openDetail(p) {
     ['所在文件夹',d.path.substring(0,Math.max(d.path.lastIndexOf('\\'),d.path.lastIndexOf('/')))],
   );
   const catSelHTML = `<select id="detailCat" title="手动指定分类（不会被自动识别覆盖）">${CATS.map(c=>`<option value="${c.key}"${photoCat(p)===c.key?' selected':''}>${c.label}</option>`).join('')}</select>${p.catBy==='manual'?' <span style="font-size:10px;color:var(--sub)">手动指定</span>':''}`;
+  const faceSection = (!isVideo(p) && (p.faces || []).length)
+    ? `<div style="margin-top:16px"><div style="font-size:12px;font-weight:700;margin-bottom:9px">识别到的人脸（${p.faces.length}）</div>
+       <div class="face-list" id="detailFaces"><span style="color:var(--sub);font-size:12px">读取中…</span></div></div>`
+    : '';
   $('#detailRows').innerHTML=rows.map(([k,v])=>`<div class="detail-row"><span class="k">${k}</span><span class="v">${esc(v||'—')}</span></div>`).join('')
     +`<div class="detail-row"><span class="k">智能分类</span><span class="v">${catSelHTML}</span></div>`
     +`<div style="margin-top:16px"><div style="font-size:12px;font-weight:700;margin-bottom:9px">标签</div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px">${S.tags.map(t=>`<span class="tag-chip ${(p.tags||[]).includes(t.id)?'on':''}" data-dtag="${t.id}" style="background:${t.color}22;color:${t.color}"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span>`).join('')||'<span style="color:var(--sub);font-size:12px">暂无标签，去「标签管理」新建</span>'}</div></div>`;
+      <div style="display:flex;flex-wrap:wrap;gap:8px">${S.tags.map(t=>`<span class="tag-chip ${(p.tags||[]).includes(t.id)?'on':''}" data-dtag="${t.id}" style="background:${t.color}22;color:${t.color}"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span>`).join('')||'<span style="color:var(--sub);font-size:12px">暂无标签，去「标签管理」新建</span>'}</div></div>`
+    +faceSection;
   $('#detailCat').onchange=async e=>{
     const res=await window.api.classifySet(p.id,e.target.value);
     if(res&&res.ok){ p.category=res.category; p.catBy='manual'; p.catVer=1; toast('分类已更新'); render(); }
@@ -1753,6 +1875,33 @@ async function openDetail(p) {
     const r=await window.api.togglePhotoTag(p.id,el.dataset.dtag); p.tags=r;
     S.photoTags[p.id]=r; el.classList.toggle('on'); toast('标签已更新');
   });
+  // v1.9.3 人脸裁剪图 + 手动归组
+  if ($('#detailFaces')) {
+    const res = await window.api.faceCrops(p.id);
+    const el = $('#detailFaces');
+    if (!el) return;   // 详情面板已关闭
+    el.innerHTML = (res.faces || []).map(f => {
+      const opts = ['<option value="">未关联</option>']
+        .concat(S.persons.map(x => `<option value="${x.pid}"${f.pid === x.pid ? ' selected' : ''}>${esc(personName(x))}</option>`))
+        .concat(['<option value="__new__">＋ 新建人物</option>']);
+      return `<div class="face-item">
+        ${f.url ? `<img src="${f.url}" alt="脸${f.i + 1}">` : '<div class="noimg">—</div>'}
+        <div class="face-meta">
+          <select data-face="${f.i}" title="这张脸属于谁">${opts.join('')}</select>
+          <span class="fs">${Math.round((f.s || 0) * 100)}%</span>
+        </div>
+      </div>`;
+    }).join('') || '<span style="color:var(--sub);font-size:12px">未识别到人脸</span>';
+    $$('#detailFaces select').forEach(sel => sel.onchange = async () => {
+      const r = await window.api.faceAssign(p.id, +sel.dataset.face, sel.value || null);
+      if (r && r.ok) {
+        p.faces[+sel.dataset.face].pid = r.pid;
+        await refreshPersons();
+        toast(r.pid ? '已归到该人物' : '已取消关联');
+        if (S.page === 'people') render();
+      } else toast(r && r.error ? r.error : '操作失败');
+    });
+  }
 }
 
 /* ============ 图片编辑器 ============ */
@@ -1891,11 +2040,14 @@ function bindGlobal() {
   $('#aboutClose').onclick=()=>$('#aboutMask').classList.remove('on');
   $('#aboutMask').onclick=e=>{if(e.target===$('#aboutMask'))$('#aboutMask').classList.remove('on');};
 
-  $('#nav').onclick=e=>{
+  $('#nav').onclick=async e=>{
     const item=e.target.closest('.nav-item'); if(!item)return;
     $$('.nav-item').forEach(x=>x.classList.remove('on')); item.classList.add('on');
     S.page=item.dataset.page; S.selectMode=false; S.selected.clear(); S.keyword='';
-    $('#searchInput').value=''; S.currentAlbumId=null; S.currentTag=null; S.currentCategory=null; stopSlideshow();
+    $('#searchInput').value=''; S.currentAlbumId=null; S.currentTag=null; S.currentCategory=null;
+    S.currentPerson=null;   // 侧栏点人物相册总是回到人物列表，避免卡在单人浏览
+    stopSlideshow();
+    if (S.page === 'people') await refreshPersons();   // 改名/合并/删除后拿最新人物数据
     render();
   };
   $('#modeSwitch').onclick=e=>{

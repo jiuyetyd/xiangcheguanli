@@ -3,3 +3,4 @@ dist/
 package-lock.json
 *.log
 tmp-e2e-*/
+models/*.onnx

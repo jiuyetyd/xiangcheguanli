@@ -845,3 +845,27 @@ body.theme-dark .trash-item.sel .tcheck{background:var(--teal);border-color:var(
   padding:5px 8px;font-family:inherit;font-size:12px;cursor:pointer;max-width:100%}
 body.theme-dark .cat-card{border-color:var(--line)}
 body.theme-dark .cat-toolbar button{background:var(--card)}
+
+/* ============ v1.9.3 人物 / 人脸 ============ */
+.person-actions{display:flex;align-items:center;gap:10px;margin:0 0 16px;padding:10px 14px;
+  background:var(--card);border:1px solid var(--line);border-radius:12px;flex-wrap:wrap}
+.person-actions .pa-name{font-size:13px;font-weight:800}
+.person-actions .spacer{flex:1}
+.person-actions select{border:1px solid var(--line);background:var(--soft);color:var(--ink);
+  border-radius:8px;padding:5px 8px;font-family:inherit;font-size:12px;cursor:pointer;max-width:260px}
+.person-actions button{padding:6px 12px;font-size:12px;border-radius:8px;border:1px solid var(--line);
+  background:var(--soft);cursor:pointer;color:var(--ink)}
+.person-actions button:hover{border-color:var(--teal)}
+.person-actions button.danger{color:#E5484D;border-color:#E5484D40}
+.person-actions button.danger:hover{background:#E5484D14}
+.face-list{display:flex;flex-wrap:wrap;gap:10px}
+.face-item{width:124px;background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:8px;text-align:center}
+.face-item img{width:100%;height:100px;object-fit:cover;border-radius:8px;background:var(--line)}
+.face-item .noimg{width:100%;height:100px;display:flex;align-items:center;justify-content:center;color:var(--sub);border-radius:8px;background:var(--line)}
+.face-item .face-meta{margin-top:7px;display:flex;align-items:center;gap:6px}
+.face-item select{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);color:var(--ink);
+  border-radius:7px;padding:4px 6px;font-family:inherit;font-size:11px;cursor:pointer}
+.face-item .fs{font-size:10px;color:var(--sub);white-space:nowrap}
+body.theme-dark .person-actions button{background:var(--soft)}
+body.theme-dark .face-item{background:var(--soft)}
+body.theme-dark .person-actions{background:var(--card)}

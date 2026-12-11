@@ -27,6 +27,7 @@ const scanner = require('./scanner');
 const simscan = require('./simscan');
 const { readDims, indexFile, readExifLite, computeShotDate, parseFilenameDate, VIDEO_EXT } = require('./imgmeta');
 const classifier = require('./classifier');
+const facesvc = require('./facesvc');
 
 // 全程使用简体中文（菜单、原生对话框、日期格式）
 app.commandLine.appendSwitch('lang', 'zh-CN');
@@ -65,6 +66,7 @@ const DEFAULT_STATE = () => ({
   folders: [],
   tags: [],
   photoTags: {},
+  persons: [],   // v1.9.3 人物：[{pid, name, centroid(b64), k}]
   settings: { theme: 'light', autoPlaySec: 3, thumbQuality: 'balanced' },
   metaCache: {},
 });
@@ -96,6 +98,7 @@ function loadState() {
           folders: raw.folders || [],
           tags: raw.tags || [],
           photoTags: raw.photoTags || {},
+          persons: Array.isArray(raw.persons) ? raw.persons : [],
           settings: { ...d.settings, ...(raw.settings || {}) },
           metaCache: raw.metaCache || {},
         };
@@ -149,6 +152,8 @@ scanner.setEmitter((channel, payload) => {
   if (channel === 'scan:done' && payload && Array.isArray(payload.movedOut) && payload.movedOut.length) {
     relinkOrphans(payload.movedOut);
   }
+  // v1.9.3 扫描后自动补算新人脸
+  if (channel === 'scan:done') setTimeout(tryAutoFace, 2000);
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 });
 
@@ -270,6 +275,24 @@ function ensureSimWorker() {
   return w;
 }
 simscan.setWorkerFactory(() => ({ win: ensureSimWorker(), ready: simWorkerWin && simWorkerWin._simReady ? simWorkerWin._simReady : Promise.resolve() }));
+
+/* ---- v1.9.3 人脸识别（人物聚类）：编排器初始化 + 自动触发 ---- */
+facesvc.init({
+  modelsDir: app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(__dirname, 'models'),
+  dataDir: app.getPath('userData'),
+  getState: () => state,
+  saveState: () => saveState(),
+  send: (ch, p) => { if (win && !win.isDestroyed()) win.webContents.send(ch, p); },
+  buildThumb: (photo, maxW) => buildThumb(photo, maxW),
+  thumbDir: () => THUMB_DIR(),
+});
+function tryAutoFace() {
+  try {
+    if (facesvc.isBusy() || scanner.isBusy() || simscan.isBusy() || classifyJob) return;
+    if (!catalog.folders().length) return;
+    if (facesvc.pendingCount() > 0) facesvc.run({}).catch(() => {});
+  } catch (e) {}
+}
 
 /* ============ 缩略图协议（替代 base64 传输，浏览器原生懒加载） ============ */
 protocol.registerSchemesAsPrivileged([{
@@ -465,6 +488,7 @@ app.whenReady().then(() => {
       if (scanner.staleDateCount() > 0) scanner.run('sync');
     } catch (e) {}
   }, 1200);
+  setTimeout(tryAutoFace, 4500);   // v1.9.3 启动后自动补算待识别人脸
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('before-quit', () => { if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; flushState(); } });
@@ -521,7 +545,7 @@ ipcMain.handle('scan-cancel', async () => scanner.cancel());
 ipcMain.handle('catalog-add-folders', async (event, folders) => {
   const list = (folders || []).filter(Boolean);
   if (!list.length) return { ok: false, cancelled: true };
-  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, status: scanner.status() };
+  if (scanner.isBusy() || simscan.isBusy() || facesvc.isBusy()) return { busy: true, status: scanner.status() };
   const res = await scanner.run('add', { folders: list });
   refreshPhotoIndex();
   state.folders = catalog.folders();
@@ -531,7 +555,7 @@ ipcMain.handle('catalog-add-folders', async (event, folders) => {
 
 // 手动同步：先比修改时间 + 文件大小，没变的照片一张都不读
 ipcMain.handle('catalog-sync', async () => {
-  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, status: scanner.status() };
+  if (scanner.isBusy() || simscan.isBusy() || facesvc.isBusy()) return { busy: true, status: scanner.status() };
   if (!catalog.folders().length) return { ok: false, empty: true };
   const res = await scanner.run('sync');
   refreshPhotoIndex();
@@ -540,7 +564,7 @@ ipcMain.handle('catalog-sync', async () => {
 
 // 重建索引：忽略缓存全部重读（只在设置页提供）
 ipcMain.handle('catalog-rebuild', async () => {
-  if (scanner.isBusy() || simscan.isBusy()) return { busy: true, status: scanner.status() };
+  if (scanner.isBusy() || simscan.isBusy() || facesvc.isBusy()) return { busy: true, status: scanner.status() };
   if (!catalog.folders().length) return { ok: false, empty: true };
   const res = await scanner.run('rebuild');
   refreshPhotoIndex();
@@ -595,7 +619,7 @@ ipcMain.handle('catalog-add-file', async (event, fp) => {
 
 /* ---- 相似照片扫描（dHash 感知哈希） ---- */
 ipcMain.handle('similarity-scan', async () => {
-  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  if (scanner.isBusy() || simscan.isBusy() || facesvc.isBusy()) return { busy: true };
   // 本轮相似识别只针对照片：视频（kind==='video'）跳过，工作窗口的 <img> 解码不了视频
   const all = catalog.list();
   const videoSkipped = all.filter(p => p.kind === 'video').length;
@@ -1020,7 +1044,7 @@ ipcMain.handle('classify-status', async () => ({
 }));
 ipcMain.handle('classify-cancel', async () => { if (classifyJob) classifyJob.cancel = true; return true; });
 ipcMain.handle('classify-run', async (event, opts = {}) => {
-  if (classifyJob) return { busy: true };
+  if (classifyJob || facesvc.isBusy()) return { busy: true };
   const force = !!opts.force;
   const todo = catalog.list().filter(p => force || (p.catVer || 0) < classifier.CAT_VER);
   const job = { cancel: false, done: 0, total: todo.length, changed: 0 };
@@ -1068,3 +1092,18 @@ ipcMain.handle('classify-set', async (event, id, cat) => {
 });
 
 ipcMain.handle('get-app-info', async () => ({ version: app.getVersion() }));
+
+/* ---- v1.9.3 人物：人脸识别 / 聚类 / 手动管理 ---- */
+ipcMain.handle('face-run', async (event, opts = {}) => {
+  if (scanner.isBusy() || simscan.isBusy()) return { busy: true };
+  return facesvc.run(opts);
+});
+ipcMain.handle('face-cancel', async () => facesvc.cancel());
+ipcMain.handle('face-status', async () => facesvc.status());
+ipcMain.handle('face-list', async () => ({ persons: facesvc.listPersons() }));
+ipcMain.handle('face-rename', async (event, pid, name) => facesvc.rename(pid, name));
+ipcMain.handle('face-merge', async (event, pidA, pidB) => facesvc.mergePersons(pidA, pidB));
+ipcMain.handle('face-delete', async (event, pid) => facesvc.deletePerson(pid));
+ipcMain.handle('face-assign', async (event, id, idx, pid) => facesvc.assignFace(id, idx, pid));
+ipcMain.handle('face-crops', async (event, id) => facesvc.faceCrops(id));
+ipcMain.handle('face-recluster', async () => facesvc.recluster());

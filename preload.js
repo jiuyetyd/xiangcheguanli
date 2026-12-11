@@ -74,5 +74,19 @@ contextBridge.exposeInMainWorld('api', {
   onClassifyProgress: (cb) => ipcRenderer.on('classify:progress', (e, p) => cb(p)),
   onClassifyDone: (cb) => ipcRenderer.on('classify:done', (e, p) => cb(p)),
 
+  // 人物（v1.9.3 人脸识别与聚类）
+  faceRun: (opts) => ipcRenderer.invoke('face-run', opts),
+  faceCancel: () => ipcRenderer.invoke('face-cancel'),
+  faceStatus: () => ipcRenderer.invoke('face-status'),
+  faceList: () => ipcRenderer.invoke('face-list'),
+  faceRename: (pid, name) => ipcRenderer.invoke('face-rename', pid, name),
+  faceMerge: (a, b) => ipcRenderer.invoke('face-merge', a, b),
+  faceDelete: (pid) => ipcRenderer.invoke('face-delete', pid),
+  faceAssign: (id, idx, pid) => ipcRenderer.invoke('face-assign', id, idx, pid),
+  faceCrops: (id) => ipcRenderer.invoke('face-crops', id),
+  faceRecluster: () => ipcRenderer.invoke('face-recluster'),
+  onFaceProgress: (cb) => ipcRenderer.on('face:progress', (e, p) => cb(p)),
+  onFaceDone: (cb) => ipcRenderer.on('face:done', (e, p) => cb(p)),
+
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
 });
