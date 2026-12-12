@@ -1,7 +1,7 @@
 {
   "name": "jiuye-album",
-  "version": "1.9.3",
-  "description": "九爷相册管理 - 功能增强：人脸识别人物聚类（SCRFD+ArcFace 本地推理）、人物相册与手动归组",
+  "version": "1.9.4",
+  "description": "九爷相册管理 - 功能增强：大图查看器缩放平移、人脸识别人物聚类、智能分类、高级筛选",
   "main": "main.js",
   "author": "九爷",
   "license": "UNLICENSED",

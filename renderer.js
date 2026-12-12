@@ -6,6 +6,7 @@ const S = {
   albums: [], trashed: [], tags: [], photoTags: {},
   settings: { theme: 'light', autoPlaySec: 3 },
   viewerList: [], viewerIdx: 0,
+  zoom: 1, zoomX: 0, zoomY: 0,   // 查看器缩放/平移
   dupGroups: [], dupMarked: new Set(),
   simGroups: [],
   simScanned: false, simScanning: false,
@@ -1751,6 +1752,55 @@ function dataUrlToFormat(dataUrl, type, quality) {
   });
 }
 
+/* ============ 查看器缩放 / 平移 ============ */
+const ZOOM_MIN = 0.5, ZOOM_MAX = 8;
+function resetZoom() {
+  S.zoom = 1; S.zoomX = 0; S.zoomY = 0;
+  const img = $('#vImg');
+  if (img) { img.style.transform = ''; img.classList.remove('zoomed', 'dragging'); }
+  updateZoomUI();
+}
+function updateZoomUI() {
+  const val = $('#vZoomVal'); if (val) val.textContent = Math.round(S.zoom * 100) + '%';
+  const tools = $('#zoomTools');
+  if (tools) tools.style.display = ($('#viewer').classList.contains('on') && $('#vVideo').style.display !== 'none') ? 'none' : 'flex';
+}
+function clampPan() {
+  const img = $('#vImg'); if (!img) return;
+  if (S.zoom <= 1.001) { S.zoomX = 0; S.zoomY = 0; return; }
+  const mx = Math.max(0, (img.offsetWidth * S.zoom - window.innerWidth) / 2) + 80;
+  const my = Math.max(0, (img.offsetHeight * S.zoom - window.innerHeight) / 2) + 80;
+  S.zoomX = Math.max(-mx, Math.min(mx, S.zoomX));
+  S.zoomY = Math.max(-my, Math.min(my, S.zoomY));
+}
+function applyZoom() {
+  const img = $('#vImg'); if (!img) return;
+  img.style.transform = `translate(${S.zoomX}px, ${S.zoomY}px) scale(${S.zoom})`;
+  img.classList.toggle('zoomed', S.zoom > 1.001);
+  updateZoomUI();
+}
+/** 以屏幕坐标 (ax,ay) 为锚点缩放；不传则居中 */
+function setZoom(z, ax, ay) {
+  const img = $('#vImg'); if (!img) return;
+  const nz = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+  if (Math.abs(nz - S.zoom) < 1e-4) return;
+  const c = $('#viewer').getBoundingClientRect();
+  const cx = c.left + c.width / 2, cy = c.top + c.height / 2;
+  if (ax == null) { ax = cx; ay = cy; }
+  // 视觉位置 = 中心 + 平移 + (图内点)×缩放；保持锚点下的图内点不动
+  const px = (ax - cx - S.zoomX) / S.zoom, py = (ay - cy - S.zoomY) / S.zoom;
+  S.zoomX = ax - cx - px * nz; S.zoomY = ay - cy - py * nz;
+  S.zoom = nz;
+  clampPan(); applyZoom();
+}
+function zoomStep(k, ax, ay) { setZoom(S.zoom * k, ax, ay); }
+function zoomOriginal() {
+  const img = $('#vImg'); if (!img || !img.offsetWidth) return;
+  const p = S.viewerList[S.viewerIdx];
+  const target = p && p.width ? p.width / img.offsetWidth : 2;
+  setZoom(target);
+}
+
 /* ============ 大图预览 ============ */
 function openViewer(id, list) {
   S.viewerList=list||currentPhotos();
@@ -1765,6 +1815,7 @@ function preloadAt(i) {
 }
 function showViewer() {
   const p=S.viewerList[S.viewerIdx]; if(!p)return;
+  resetZoom();   // 换照片总是回到适应窗口
   const vimg=$('#vImg'), vvid=$('#vVideo'), verr=$('#vVErr');
   if (isVideo(p)) {
     // 视频：隐藏 <img>，走 <video> 自动播放；不支持格式由 error 事件显示提示层
@@ -1798,6 +1849,7 @@ function showViewer() {
   idle(()=>{ preloadAt(S.viewerIdx+1); preloadAt(S.viewerIdx+2); preloadAt(S.viewerIdx-1); preloadAt(S.viewerIdx-2); });
   // 幻灯片进行中遇视频：按视频时长停留（无时长固定 8 秒），照片维持设置间隔
   if (S.playing) restartSlideTimer(p);
+  updateZoomUI();   // 视频模式隐藏缩放控件
 }
 function closeViewer() {
   stopSlideshow();
@@ -1805,6 +1857,7 @@ function closeViewer() {
   if (vvid) { try { vvid.pause(); } catch (e) {} vvid.removeAttribute('src'); vvid.load(); }
   const verr=$('#vVErr'); if (verr) verr.style.display='none';
   $('#viewer').classList.remove('on');
+  resetZoom();
 }
 function navViewer(step) { if(S.viewerList.length<1)return; S.viewerIdx=(S.viewerIdx+step+S.viewerList.length)%S.viewerList.length; showViewer(); }
 
@@ -2087,7 +2140,39 @@ function bindGlobal() {
   $('#vClose').onclick=closeViewer;
   $('#vPrev').onclick=()=>navViewer(-1);
   $('#vNext').onclick=()=>navViewer(1);
-  $('#vImg').onclick=closeViewer;
+  // 缩放：滚轮以光标为锚点、双击切换、拖拽平移、单击（非放大）关闭
+  const vimg=$('#vImg');
+  let clickTimer=null, drag=null;
+  vimg.onclick=()=>{
+    if(S.zoom>1.001) return;
+    clearTimeout(clickTimer);
+    clickTimer=setTimeout(()=>{clickTimer=null;closeViewer();},220);
+  };
+  vimg.ondblclick=(e)=>{
+    e.preventDefault(); clearTimeout(clickTimer); clickTimer=null;
+    if(S.zoom>1.001) resetZoom(); else zoomStep(2,e.clientX,e.clientY);
+  };
+  $('#viewer').addEventListener('wheel',(e)=>{
+    if(!$('#viewer').classList.contains('on')||$('#vVideo').style.display!=='none')return;
+    e.preventDefault();
+    zoomStep(e.deltaY<0?1.15:1/1.15,e.clientX,e.clientY);
+  },{passive:false});
+  vimg.addEventListener('mousedown',(e)=>{
+    if(S.zoom<=1.001||e.button!==0)return;
+    e.preventDefault();
+    drag={x:e.clientX,y:e.clientY,tx:S.zoomX,ty:S.zoomY};
+    vimg.classList.add('dragging');
+  });
+  window.addEventListener('mousemove',(e)=>{
+    if(!drag)return;
+    S.zoomX=drag.tx+(e.clientX-drag.x); S.zoomY=drag.ty+(e.clientY-drag.y);
+    clampPan(); applyZoom();
+  });
+  window.addEventListener('mouseup',()=>{ if(drag){drag=null;vimg.classList.remove('dragging');} });
+  $('#vZoomIn').onclick=()=>zoomStep(1.25);
+  $('#vZoomOut').onclick=()=>zoomStep(1/1.25);
+  $('#vZoomVal').onclick=resetZoom;
+  $('#vZoomOne').onclick=zoomOriginal;
   // 查看器视频解码失败（Chromium 不支持的容器格式）：显示不支持提示层
   $('#vVideo').addEventListener('error', () => {
     const verr=$('#vVErr');
@@ -2137,6 +2222,10 @@ function bindGlobal() {
       if(e.key==='ArrowRight')navViewer(1);
       if(e.key===' '){e.preventDefault();toggleSlideshow();}
       if((e.key==='d'||e.key==='D'))$('#vFav').click();
+      if(e.key==='+'||e.key==='='){e.preventDefault();zoomStep(1.25);}
+      if(e.key==='-'||e.key==='_'){e.preventDefault();zoomStep(1/1.25);}
+      if(e.key==='0'){e.preventDefault();resetZoom();}
+      if(e.key==='1'){e.preventDefault();zoomOriginal();}
       if(e.key==='Delete'){ e.preventDefault(); askConfirm('把这张照片移入回收站？（可恢复）').then(ok=>{ if(ok) $('#vTrash').click(); }); }
       return;
     }
